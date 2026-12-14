@@ -2,6 +2,8 @@
 
 Local-first, encrypted desktop password manager for Linux (Wayland / Hyprland), built with Rust, Tauri v2, and TypeScript.
 
+![Noxis Preview](img/preview.png)
+
 ## Security Architecture
 
 - **Binary Vault Format (`NOXS v1`):**

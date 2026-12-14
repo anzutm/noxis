@@ -1,5 +1,7 @@
 # Stage 3 (m2): Minimalist Desktop UI (Dark & Light Modes) — Implementation Plan
 
+> **Status: Completed** — Implemented, polished (matte neutral graphite Dark Mode & neutral stone Light Mode, responsive Hyprland/desktop proportions, `[hidden]` generator preview fix), and verified with `tsc`, `vite build`, `cargo check`, and `cargo test`.
+
 ## Scope & Boundaries
 
 This plan covers **Stage 3 (`m2`)** of Noxis: a sharp, offline-first, Vanilla TypeScript + CSS desktop UI wired directly to the `m1` Tauri v2 IPC backend, with full Dark & Light mode support.
@@ -65,13 +67,13 @@ In Tauri v2, top-level `#[tauri::command]` argument names are automatically mapp
 
 - **No decorative fluff:** Zero purple/cyan/indigo neon gradients, glowing orbs, mesh backgrounds, glassmorphism blur layers, SaaS marketing taglines, illustrations, or emoji UI icons.
 - **Depth via surface stepping + 1px hairlines:** Clear visual hierarchy comes from stepped neutral surfaces (`app` -> `sidebar` -> `surface` -> `elevated`) separated by crisp `1px` borders, reserving subtle shadows strictly for floating modals/toasts.
-- **Color discipline:** Neutral obsidian/alabaster base surfaces, high-contrast monochrome primary buttons (`#ECEEF2` on `#0B0C0F` in dark; `#14161A` on `#FFFFFF` in light), **one restrained slate/cobalt accent** solely for focus rings, active selection markers, sliders, and checked toggles, plus muted semantic colors (green/amber/red) strictly for password strength and destructive actions.
+- **Color discipline:** Matte neutral graphite dark surfaces (`#141416` / `#111113` / `#1A1A1D`) and neutral stone light surfaces (`#F5F5F6` / `#EEEEF0` / `#FFFFFF`), high-contrast monochrome primary buttons (`#F2F2F4` on `#141416` in dark; `#161618` on `#FFFFFF` in light), **one restrained flat violet accent** (`#9B6DFF` / `#7C3AED`) for brand lock glyphs, focus rings, sliders, and toggles, plus muted semantic colors (green/amber/red) strictly for password strength and destructive actions.
 - **Typography:**
   - UI sans: `"Neue Montreal", "Inter", "SF Pro Text", system-ui, -apple-system, sans-serif`
   - Monospace: `"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace`
   - `font-variant-numeric: tabular-nums` for passwords, length readouts, counts, and timestamps.
 - **Iconography:** Uniform `1.5px`-stroke inline SVGs (`16px` default, `18px` header/brand) in `src/ui/icons.ts` using `currentColor`.
-- **Density, Motion & Native Chrome Feel:** Compact desktop proportions (44px top utility bar, 276px entry sidebar, crisp 6px/8px radii), subtle 120ms ease transitions only on border/background/opacity. Apply `user-select: none` on UI chrome (toolbar, sidebar rows, buttons, labels) while keeping `user-select: text` on selectable entry values and form inputs.
+- **Density, Motion & Native Chrome Feel:** Compact desktop proportions (46px top utility bar, responsive `clamp(260px, 22vw, 340px)` entry sidebar, `8px` controls / `10px` entry pills / `12px` primary cards), subtle 120ms ease transitions only on border/background/opacity. Apply `user-select: none` on UI chrome (toolbar, sidebar rows, buttons, labels) while keeping `user-select: text` on selectable entry values and form inputs.
 
 ---
 
@@ -81,29 +83,29 @@ Complete CSS custom property palette under `:root[data-theme="dark"]` (default) 
 
 | Token | Dark (`data-theme="dark"`) | Light (`data-theme="light"`) | Role |
 | --- | --- | --- | --- |
-| `--bg-app` | `#0B0C0F` | `#F5F5F3` | Root window canvas |
-| `--bg-sidebar` | `#111318` | `#EFEFEB` | Top bar & entry list column |
-| `--bg-surface` | `#161920` | `#FFFFFF` | Detail pane, auth card, modals |
-| `--bg-elevated` | `#1E222B` | `#F7F7F5` | Inputs, generator panel, segmented tracks |
-| `--bg-hover` | `#232833` | `#E9E9E4` | Subtle hover background |
-| `--bg-active` | `#272D3A` | `#E3E5EA` | Selected entry row / active segment |
-| `--border-subtle` | `rgba(255, 255, 255, 0.08)` | `rgba(15, 23, 42, 0.09)` | Structural 1px hairlines |
-| `--border-strong` | `rgba(255, 255, 255, 0.15)` | `rgba(15, 23, 42, 0.17)` | Input outlines, secondary buttons |
-| `--text-primary` | `#ECEEF2` | `#14161A` | Primary headings, values, titles |
-| `--text-secondary` | `#9AA1AE` | `#5A6270` | Labels, usernames, descriptions |
-| `--text-muted` | `#697180` | `#858D9B` | Placeholders, timestamps, shortcut hints |
-| `--btn-primary-bg` | `#ECEEF2` | `#14161A` | High-contrast monochrome primary CTA |
-| `--btn-primary-text` | `#0B0C0F` | `#FFFFFF` | Primary CTA foreground |
-| `--btn-primary-hover` | `#FFFFFF` | `#262A32` | Primary CTA hover |
-| `--accent` | `#4E8CF7` | `#2563EB` | Restrained accent (focus, active bar, slider) |
-| `--accent-soft` | `rgba(78, 140, 247, 0.14)` | `rgba(37, 99, 235, 0.10)` | Subtle accent tint |
-| `--focus-ring` | `rgba(78, 140, 247, 0.42)` | `rgba(37, 99, 235, 0.32)` | Keyboard `:focus-visible` ring |
+| `--bg-app` | `#141416` | `#F5F5F6` | Root window canvas |
+| `--bg-sidebar` | `#111113` | `#EEEEF0` | Top bar & entry list column |
+| `--bg-surface` | `#1A1A1D` | `#FFFFFF` | Detail pane, auth card, modals |
+| `--bg-elevated` | `#222226` | `#F3F3F5` | Inputs, generator panel, segmented tracks |
+| `--bg-hover` | `#26262B` | `#E8E8EC` | Subtle hover background |
+| `--bg-active` | `#2B2B31` | `#E2E2E7` | Selected entry pill / active segment |
+| `--border-subtle` | `rgba(255, 255, 255, 0.065)` | `rgba(0, 0, 0, 0.075)` | Structural 1px hairlines |
+| `--border-strong` | `rgba(255, 255, 255, 0.13)` | `rgba(0, 0, 0, 0.14)` | Input outlines, secondary buttons |
+| `--text-primary` | `#F2F2F4` | `#161618` | Primary headings, values, titles |
+| `--text-secondary` | `#9A9AA2` | `#5E5E66` | Labels, usernames, timestamps |
+| `--text-muted` | `#74747D` | `#84848D` | Placeholders, shortcut hints |
+| `--btn-primary-bg` | `#F2F2F4` | `#161618` | High-contrast monochrome primary CTA |
+| `--btn-primary-text` | `#141416` | `#FFFFFF` | Primary CTA foreground |
+| `--btn-primary-hover` | `#FFFFFF` | `#2A2A2E` | Primary CTA hover |
+| `--accent` | `#9B6DFF` | `#7C3AED` | Flat restrained accent (brand glyph, focus, slider) |
+| `--accent-soft` | `rgba(155, 109, 255, 0.14)` | `rgba(124, 58, 237, 0.10)` | Subtle accent tint |
+| `--focus-ring` | `rgba(155, 109, 255, 0.36)` | `rgba(124, 58, 237, 0.28)` | Keyboard `:focus-visible` ring |
 | `--success` | `#34C77B` | `#168A52` | Strong password / copied check |
-| `--success-soft` | `rgba(52, 199, 123, 0.14)` | `rgba(22, 138, 82, 0.11)` | Subtle success banner/pill |
-| `--warning` | `#E0A545` | `#B87514` | Fair/Good password / auto-lock notice |
-| `--warning-soft` | `rgba(224, 165, 69, 0.14)` | `rgba(184, 117, 20, 0.12)` | Subtle auto-lock notice background |
-| `--danger` | `#E55858` | `#C93636` | Weak password / delete / error |
-| `--danger-soft` | `rgba(229, 88, 88, 0.14)` | `rgba(201, 54, 54, 0.10)` | Subtle error/danger tint |
+| `--success-soft` | `rgba(52, 199, 123, 0.13)` | `rgba(22, 138, 82, 0.10)` | Subtle success banner/pill |
+| `--warning` | `#E59438` | `#C27616` | Fair/Good password / auto-lock notice |
+| `--warning-soft` | `rgba(229, 148, 56, 0.13)` | `rgba(194, 118, 22, 0.11)` | Subtle auto-lock notice background |
+| `--danger` | `#EF5350` | `#D13B3B` | Weak password / delete / error |
+| `--danger-soft` | `rgba(239, 83, 80, 0.13)` | `rgba(209, 59, 59, 0.10)` | Subtle error/danger tint |
 
 - **Zero-Flicker Theme Boot:** Inline `<script>` inside `<head>` of `index.html` (before `<link rel="stylesheet">`) reads `localStorage.getItem("noxis-theme")`, validates `"dark" | "light"` (default `"dark"`), and sets `document.documentElement.dataset.theme` and `colorScheme` immediately.
 - **Accessible Theme Toggle:** Present on the Auth view (top-right corner), in the Workspace top bar, and as a segmented Dark / Light control inside the Settings modal; all stay synchronized via `theme.ts` listener callbacks.
@@ -204,10 +206,11 @@ Complete CSS custom property palette under `:root[data-theme="dark"]` (default) 
 
 ---
 
-## 6. Verification Plan (Phase 2)
+## 6. Verification (Completed)
 
-After implementing Phase 2, run and verify all four commands pass cleanly with zero warnings/errors:
-1. `npx tsc --noEmit`
-2. `npm run build`
-3. `cargo check --manifest-path src-tauri/Cargo.toml`
-4. `cargo test --manifest-path src-tauri/Cargo.toml`
+All verification checks passed with zero warnings/errors:
+- [x] `npx tsc --noEmit`
+- [x] `npm run build`
+- [x] `cargo check --manifest-path src-tauri/Cargo.toml`
+- [x] `cargo test --manifest-path src-tauri/Cargo.toml` (18/18 passed)
+- [x] Zero `innerHTML` or `window.confirm` usage in `src/`

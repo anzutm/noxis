@@ -27,6 +27,8 @@ pub struct VaultEntry {
     pub url: Option<String>,
     pub notes: Option<String>,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub group: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -41,6 +43,7 @@ impl fmt::Debug for VaultEntry {
             .field("url", &self.url)
             .field("notes", &self.notes.as_ref().map(|_| "[REDACTED]"))
             .field("tags", &self.tags)
+            .field("group", &self.group)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
             .finish()
@@ -56,6 +59,7 @@ impl Zeroize for VaultEntry {
         self.url.zeroize();
         self.notes.zeroize();
         self.tags.zeroize();
+        self.group.zeroize();
         self.created_at.zeroize();
         self.updated_at.zeroize();
     }
@@ -88,6 +92,7 @@ impl VaultEntry {
             url,
             notes,
             tags,
+            group: None,
             created_at: now,
             updated_at: now,
         })
@@ -100,6 +105,8 @@ pub struct Vault {
     pub version: u32,
     pub created_at: u64,
     pub updated_at: u64,
+    #[serde(default)]
+    pub groups: Vec<String>,
     pub entries: Vec<VaultEntry>,
 }
 
@@ -109,6 +116,7 @@ impl fmt::Debug for Vault {
             .field("version", &self.version)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
+            .field("groups", &self.groups)
             .field("entries", &self.entries)
             .finish()
     }
@@ -119,6 +127,7 @@ impl Zeroize for Vault {
         self.version.zeroize();
         self.created_at.zeroize();
         self.updated_at.zeroize();
+        self.groups.zeroize();
         self.entries.zeroize();
     }
 }
@@ -139,6 +148,7 @@ impl Vault {
             version: VAULT_SCHEMA_VERSION,
             created_at: now,
             updated_at: now,
+            groups: Vec::new(),
             entries: Vec::new(),
         }
     }
@@ -583,6 +593,35 @@ mod tests {
         assert_eq!(vault.version, 0);
         assert_eq!(vault.created_at, 0);
         assert_eq!(vault.updated_at, 0);
+        assert!(vault.groups.is_empty());
         assert!(vault.entries.is_empty());
+    }
+
+    #[test]
+    fn backward_compatible_vault_deserialization() {
+        let legacy_json = r#"{
+            "version": 1,
+            "created_at": 1700000000,
+            "updated_at": 1700000001,
+            "entries": [
+                {
+                    "id": "0123456789abcdef0123456789abcdef",
+                    "title": "Legacy Account",
+                    "username": "alice",
+                    "password": "secret",
+                    "url": null,
+                    "notes": null,
+                    "tags": ["work"],
+                    "created_at": 1700000000,
+                    "updated_at": 1700000001
+                }
+            ]
+        }"#;
+
+        let vault: Vault =
+            serde_json::from_str(legacy_json).expect("legacy v1 vault JSON must deserialize");
+        assert!(vault.groups.is_empty());
+        assert_eq!(vault.entries.len(), 1);
+        assert_eq!(vault.entries[0].group, None);
     }
 }

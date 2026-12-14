@@ -154,3 +154,38 @@ pub async fn clear_clipboard(
 pub fn set_clipboard_clear_timeout(seconds: u64, clipboard: State<'_, ClipboardState>) {
     clipboard.set_clear_after_secs(seconds);
 }
+
+#[tauri::command]
+pub async fn create_group(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, VaultError> {
+    state.create_group(name).await
+}
+
+#[tauri::command]
+pub async fn rename_group(
+    old_name: String,
+    new_name: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, VaultError> {
+    state.rename_group(old_name, new_name).await
+}
+
+#[tauri::command]
+pub async fn delete_group(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, VaultError> {
+    state.delete_group(name).await
+}
+
+#[tauri::command]
+pub async fn reorder_entries(
+    ordered_ids: Vec<String>,
+    moved_id: Option<String>,
+    target_group: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<EntrySummary>, VaultError> {
+    state.reorder_entries(ordered_ids, moved_id, target_group).await
+}

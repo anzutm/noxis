@@ -1,10 +1,15 @@
 import {
+  createGroup,
   deleteEntry,
+  deleteGroup,
   generatePassword,
   getEntrySecret,
+  getVaultStatus,
   listEntries,
   lockVault,
   parseVaultError,
+  renameGroup,
+  reorderEntries,
   upsertEntry,
 } from "../../api/vault";
 import { copyToClipboard } from "../../lib/clipboard";
@@ -36,6 +41,22 @@ export interface WorkspaceViewHandle {
 }
 
 type PaneMode = "idle" | "view" | "create" | "edit";
+
+const OTHER_GROUP_KEY = "__other__";
+const NEW_GROUP_SENTINEL = "__new_group__";
+const DRAG_THRESHOLD_PX = 5;
+
+interface DragState {
+  entryId: string;
+  startX: number;
+  startY: number;
+  active: boolean;
+  sourceEl: HTMLElement;
+  hasTarget: boolean;
+  targetGroup: string | null;
+  targetBeforeId: string | null;
+  targetAfterId: string | null;
+}
 
 function formatTimestamp(unixSecs: number): string {
   if (!unixSecs) return "—";
@@ -84,6 +105,11 @@ export function mountWorkspaceView(
   let clipboardClearSecs = options.initialStatus.clipboard_clear_secs;
   let closeToTray = options.initialStatus.close_to_tray;
 
+  let groups: string[] = [...options.initialStatus.groups];
+  const collapsedGroups = new Set<string>();
+  let creatingGroup = false;
+  let renamingGroup: string | null = null;
+
   let entries: EntrySummary[] = [];
   let searchQuery = "";
   let activeTag: string | null = null;
@@ -93,6 +119,9 @@ export function mountWorkspaceView(
   let loadingDetail = false;
   let detailRequestSeq = 0;
   let listRequestSeq = 0;
+
+  let dragState: DragState | null = null;
+  let suppressNextClick = false;
 
   let generatorOptions: PasswordGenOptions = {
     length: 20,
@@ -191,12 +220,33 @@ export function mountWorkspaceView(
   tagBar.className = "tag-filter-bar";
   tagBar.hidden = true;
 
+  const sidebarHeader = document.createElement("div");
+  sidebarHeader.className = "sidebar-section-header";
+
+  const sidebarHeading = document.createElement("span");
+  sidebarHeading.className = "sidebar-section-title";
+  sidebarHeading.textContent = "Groups";
+
+  const addGroupBtn = document.createElement("button");
+  addGroupBtn.type = "button";
+  addGroupBtn.className = "icon-btn icon-btn--xs";
+  addGroupBtn.setAttribute("aria-label", "New group");
+  addGroupBtn.title = "New group";
+  addGroupBtn.appendChild(createIcon("plus", 14));
+  addGroupBtn.addEventListener("click", () => {
+    renamingGroup = null;
+    creatingGroup = true;
+    renderList();
+  });
+
+  sidebarHeader.append(sidebarHeading, addGroupBtn);
+
   const listEl = document.createElement("div");
   listEl.className = "entry-list";
   listEl.setAttribute("role", "listbox");
   listEl.setAttribute("aria-label", "Vault entries");
 
-  sidebar.append(tagBar, listEl);
+  sidebar.append(tagBar, sidebarHeader, listEl);
 
   const detailPane = document.createElement("main");
   detailPane.className = "detail-pane";
@@ -206,6 +256,10 @@ export function mountWorkspaceView(
   root.replaceChildren(shell);
 
   // --- Helpers ---
+  function isFilterActive(): boolean {
+    return searchQuery.trim().length > 0 || activeTag !== null;
+  }
+
   function handlePotentialLockError(err: unknown): string | null {
     const parsed = parseVaultError(err);
     if (parsed.code === "VAULT_LOCKED") {
@@ -236,9 +290,33 @@ export function mountWorkspaceView(
         entry.title.toLowerCase().includes(q) ||
         entry.username.toLowerCase().includes(q) ||
         (entry.url?.toLowerCase().includes(q) ?? false) ||
+        (entry.group?.toLowerCase().includes(q) ?? false) ||
         entry.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
+  }
+
+  function getVisibleOrderedEntries(): EntrySummary[] {
+    const filtered = getFilteredEntries();
+    const filtering = isFilterActive();
+    const ordered: EntrySummary[] = [];
+
+    for (const g of groups) {
+      if (!filtering && collapsedGroups.has(g)) continue;
+      for (const entry of filtered) {
+        if (entry.group === g) ordered.push(entry);
+      }
+    }
+
+    if (filtering || !collapsedGroups.has(OTHER_GROUP_KEY)) {
+      for (const entry of filtered) {
+        if (entry.group === null || !groups.includes(entry.group)) {
+          ordered.push(entry);
+        }
+      }
+    }
+
+    return ordered;
   }
 
   function wipeDetailPaneInputs(): void {
@@ -279,6 +357,276 @@ export function mountWorkspaceView(
     }
   }
 
+  // --- Pointer-Based Drag & Drop ---
+  function clearDropHighlights(): void {
+    for (const el of listEl.querySelectorAll(".drop-before, .drop-after, .is-drop-target")) {
+      el.classList.remove("drop-before", "drop-after", "is-drop-target");
+    }
+  }
+
+  function abortDrag(): void {
+    if (!dragState) return;
+    dragState.sourceEl.classList.remove("is-dragging");
+    clearDropHighlights();
+    document.body.classList.remove("is-dnd-active");
+    window.removeEventListener("pointermove", onDragPointerMove);
+    window.removeEventListener("pointerup", onDragPointerUp);
+    window.removeEventListener("pointercancel", onDragPointerCancel);
+    dragState = null;
+  }
+
+  function computeReorderedIds(
+    movedId: string,
+    targetGroup: string | null,
+    targetBeforeId: string | null,
+    targetAfterId: string | null,
+  ): string[] {
+    const remaining = entries.filter((e) => e.id !== movedId);
+    let insertIdx = remaining.length;
+
+    if (targetBeforeId) {
+      const idx = remaining.findIndex((e) => e.id === targetBeforeId);
+      if (idx >= 0) insertIdx = idx;
+    } else if (targetAfterId) {
+      const idx = remaining.findIndex((e) => e.id === targetAfterId);
+      if (idx >= 0) insertIdx = idx + 1;
+    } else {
+      // Dropped on group header / empty group: place after the last entry of that group.
+      let lastInGroup = -1;
+      for (let i = 0; i < remaining.length; i++) {
+        const g = remaining[i].group;
+        const normalized = g && groups.includes(g) ? g : null;
+        if (normalized === targetGroup) {
+          lastInGroup = i;
+        }
+      }
+      if (lastInGroup >= 0) {
+        insertIdx = lastInGroup + 1;
+      }
+    }
+
+    const ids = remaining.map((e) => e.id);
+    ids.splice(insertIdx, 0, movedId);
+    return ids;
+  }
+
+  function onDragPointerMove(e: PointerEvent): void {
+    if (!dragState || destroyed) return;
+
+    if (!dragState.active) {
+      const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
+      if (dist < DRAG_THRESHOLD_PX) return;
+      dragState.active = true;
+      dragState.sourceEl.classList.add("is-dragging");
+      document.body.classList.add("is-dnd-active");
+    }
+
+    clearDropHighlights();
+    dragState.hasTarget = false;
+    dragState.targetBeforeId = null;
+    dragState.targetAfterId = null;
+
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    if (!(hit instanceof HTMLElement)) return;
+
+    const row = hit.closest<HTMLElement>(".entry-row");
+    if (row && listEl.contains(row)) {
+      const rowId = row.dataset.entryId ?? "";
+      if (rowId && rowId !== dragState.entryId) {
+        const rect = row.getBoundingClientRect();
+        const before = e.clientY < rect.top + rect.height / 2;
+        row.classList.add(before ? "drop-before" : "drop-after");
+        const gKey = row.dataset.groupKey ?? OTHER_GROUP_KEY;
+        dragState.hasTarget = true;
+        dragState.targetGroup = gKey === OTHER_GROUP_KEY ? null : gKey;
+        dragState.targetBeforeId = before ? rowId : null;
+        dragState.targetAfterId = before ? null : rowId;
+        return;
+      }
+    }
+
+    const groupSection = hit.closest<HTMLElement>(".group-section");
+    if (groupSection && listEl.contains(groupSection)) {
+      const gKey = groupSection.dataset.groupKey ?? OTHER_GROUP_KEY;
+      groupSection.classList.add("is-drop-target");
+      dragState.hasTarget = true;
+      dragState.targetGroup = gKey === OTHER_GROUP_KEY ? null : gKey;
+    }
+  }
+
+  function onDragPointerCancel(): void {
+    abortDrag();
+  }
+
+  function onDragPointerUp(): void {
+    if (!dragState) return;
+    const finalDrag = dragState;
+    abortDrag();
+
+    if (!finalDrag.active) return;
+
+    suppressNextClick = true;
+    window.setTimeout(() => {
+      suppressNextClick = false;
+    }, 0);
+
+    if (!finalDrag.hasTarget || destroyed) return;
+
+    const movedEntry = entries.find((item) => item.id === finalDrag.entryId);
+    if (!movedEntry) return;
+
+    const nextOrderedIds = computeReorderedIds(
+      finalDrag.entryId,
+      finalDrag.targetGroup,
+      finalDrag.targetBeforeId,
+      finalDrag.targetAfterId,
+    );
+
+    const prevOrderIds = entries.map((item) => item.id);
+    const groupChanged = (movedEntry.group ?? null) !== finalDrag.targetGroup;
+    const orderChanged = nextOrderedIds.some((id, idx) => id !== prevOrderIds[idx]);
+    if (!groupChanged && !orderChanged) return;
+
+    // Optimistic update + rollback snapshot.
+    const prevEntries = entries.map((item) => ({ ...item }));
+    const prevDetailGroup = selectedDetail ? selectedDetail.group : null;
+
+    const byId = new Map(entries.map((item) => [item.id, item]));
+    entries = nextOrderedIds
+      .map((id) => {
+        const item = byId.get(id);
+        if (!item) return null;
+        if (id === finalDrag.entryId) {
+          return { ...item, group: finalDrag.targetGroup };
+        }
+        return item;
+      })
+      .filter((item): item is EntrySummary => item !== null);
+
+    if (finalDrag.targetGroup) {
+      collapsedGroups.delete(finalDrag.targetGroup);
+    } else {
+      collapsedGroups.delete(OTHER_GROUP_KEY);
+    }
+
+    if (selectedDetail && selectedDetail.id === finalDrag.entryId) {
+      selectedDetail = { ...selectedDetail, group: finalDrag.targetGroup };
+      if (paneMode === "view") {
+        renderViewPane();
+      }
+    }
+    renderList();
+
+    void (async () => {
+      try {
+        const persisted = await reorderEntries(
+          nextOrderedIds,
+          finalDrag.entryId,
+          finalDrag.targetGroup,
+        );
+        if (destroyed) return;
+        entries = persisted;
+        if (selectedDetail && selectedDetail.id === finalDrag.entryId) {
+          const updated = persisted.find((item) => item.id === finalDrag.entryId);
+          if (updated) {
+            selectedDetail = { ...selectedDetail, group: updated.group, updated_at: updated.updated_at };
+            if (paneMode === "view") renderViewPane();
+          }
+        }
+        renderList();
+      } catch (err) {
+        if (destroyed) return;
+        entries = prevEntries;
+        if (selectedDetail && selectedDetail.id === finalDrag.entryId) {
+          selectedDetail = { ...selectedDetail, group: prevDetailGroup };
+          if (paneMode === "view") renderViewPane();
+        }
+        renderList();
+        const msg = handlePotentialLockError(err);
+        if (msg) showToast(msg, "error");
+      }
+    })();
+  }
+
+  // --- Group Actions ---
+  async function handleCreateGroup(rawName: string): Promise<void> {
+    const trimmed = rawName.trim();
+    if (!trimmed) {
+      creatingGroup = false;
+      renderList();
+      return;
+    }
+    try {
+      const updatedGroups = await createGroup(trimmed);
+      if (destroyed) return;
+      groups = updatedGroups;
+      creatingGroup = false;
+      renderList();
+      showToast(`Group "${trimmed}" created`, "success");
+    } catch (err) {
+      if (destroyed) return;
+      const msg = handlePotentialLockError(err);
+      if (msg) showToast(msg, "error");
+    }
+  }
+
+  async function handleRenameGroup(oldName: string, rawNewName: string): Promise<void> {
+    const trimmed = rawNewName.trim();
+    if (!trimmed || trimmed === oldName) {
+      renamingGroup = null;
+      renderList();
+      return;
+    }
+    try {
+      const updatedGroups = await renameGroup(oldName, trimmed);
+      if (destroyed) return;
+      groups = updatedGroups;
+      if (collapsedGroups.delete(oldName)) {
+        collapsedGroups.add(trimmed);
+      }
+      entries = entries.map((e) => (e.group === oldName ? { ...e, group: trimmed } : e));
+      if (selectedDetail && selectedDetail.group === oldName) {
+        selectedDetail = { ...selectedDetail, group: trimmed };
+        if (paneMode === "view") renderViewPane();
+      }
+      renamingGroup = null;
+      renderList();
+      showToast(`Group renamed to "${trimmed}"`, "success");
+    } catch (err) {
+      if (destroyed) return;
+      const msg = handlePotentialLockError(err);
+      if (msg) showToast(msg, "error");
+    }
+  }
+
+  async function handleDeleteGroup(groupName: string): Promise<void> {
+    const confirmed = await showConfirmDialog({
+      title: "Delete Group",
+      message: `Delete group "${groupName}"? All entries inside will be moved safely to Other.`,
+      confirmLabel: "Delete Group",
+      danger: true,
+    });
+    if (!confirmed || destroyed) return;
+
+    try {
+      const updatedGroups = await deleteGroup(groupName);
+      if (destroyed) return;
+      groups = updatedGroups;
+      collapsedGroups.delete(groupName);
+      entries = entries.map((e) => (e.group === groupName ? { ...e, group: null } : e));
+      if (selectedDetail && selectedDetail.group === groupName) {
+        selectedDetail = { ...selectedDetail, group: null };
+        if (paneMode === "view") renderViewPane();
+      }
+      renderList();
+      showToast(`Group "${groupName}" deleted`, "success");
+    } catch (err) {
+      if (destroyed) return;
+      const msg = handlePotentialLockError(err);
+      if (msg) showToast(msg, "error");
+    }
+  }
+
   // --- Render Sidebar ---
   function renderTagBar(): void {
     const allTags = getAllTags();
@@ -315,11 +663,148 @@ export function mountWorkspaceView(
     tagBar.replaceChildren(frag);
   }
 
+  function createEntryRow(entry: EntrySummary, groupKey: string): HTMLButtonElement {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "entry-row";
+    row.setAttribute("role", "option");
+    const isActive = entry.id === selectedId && paneMode !== "create";
+    row.classList.toggle("is-active", isActive);
+    row.setAttribute("aria-selected", String(isActive));
+    row.dataset.entryId = entry.id;
+    row.dataset.groupKey = groupKey;
+
+    const badge = document.createElement("span");
+    badge.className = "entry-monogram";
+    badge.textContent = getMonogram(entry.title);
+
+    const meta = document.createElement("div");
+    meta.className = "entry-meta";
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "entry-title";
+    titleEl.textContent = entry.title;
+
+    const subEl = document.createElement("div");
+    subEl.className = "entry-username";
+    subEl.textContent = entry.username || entry.url || "No username";
+
+    meta.append(titleEl, subEl);
+
+    if (entry.tags.length > 0) {
+      const tagsRow = document.createElement("div");
+      tagsRow.className = "entry-tags";
+      const visibleTags = entry.tags.slice(0, 2);
+      for (const tag of visibleTags) {
+        const chip = document.createElement("span");
+        chip.className = "chip";
+        chip.textContent = tag;
+        tagsRow.appendChild(chip);
+      }
+      if (entry.tags.length > 2) {
+        const more = document.createElement("span");
+        more.className = "chip chip--muted";
+        more.textContent = `+${entry.tags.length - 2}`;
+        tagsRow.appendChild(more);
+      }
+      meta.appendChild(tagsRow);
+    }
+
+    row.append(badge, meta);
+
+    row.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || isFilterActive() || isModalOpen() || destroyed) return;
+      abortDrag();
+      dragState = {
+        entryId: entry.id,
+        startX: e.clientX,
+        startY: e.clientY,
+        active: false,
+        sourceEl: row,
+        hasTarget: false,
+        targetGroup: null,
+        targetBeforeId: null,
+        targetAfterId: null,
+      };
+      window.addEventListener("pointermove", onDragPointerMove);
+      window.addEventListener("pointerup", onDragPointerUp);
+      window.addEventListener("pointercancel", onDragPointerCancel);
+    });
+
+    row.addEventListener("click", () => {
+      if (suppressNextClick) return;
+      void selectEntry(entry.id);
+    });
+
+    return row;
+  }
+
+  function renderInlineGroupForm(optionsCfg: {
+    initialValue: string;
+    placeholder: string;
+    onSubmit: (value: string) => void;
+    onCancel: () => void;
+  }): HTMLElement {
+    const form = document.createElement("form");
+    form.className = "group-inline-form";
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "group-inline-input";
+    input.placeholder = optionsCfg.placeholder;
+    input.value = optionsCfg.initialValue;
+    applySecretInputHygiene(input);
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "icon-btn icon-btn--xs";
+    cancelBtn.setAttribute("aria-label", "Cancel");
+    cancelBtn.appendChild(createIcon("x", 13));
+    cancelBtn.addEventListener("click", () => optionsCfg.onCancel());
+
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      optionsCfg.onSubmit(input.value);
+    });
+
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        optionsCfg.onCancel();
+      }
+    });
+
+    form.append(input, cancelBtn);
+    window.requestAnimationFrame(() => {
+      if (!destroyed && input.isConnected) {
+        input.focus();
+        input.select();
+      }
+    });
+    return form;
+  }
+
   function renderList(): void {
     const filtered = getFilteredEntries();
+    const filtering = isFilterActive();
     const frag = document.createDocumentFragment();
 
-    if (entries.length === 0) {
+    if (creatingGroup) {
+      frag.appendChild(
+        renderInlineGroupForm({
+          initialValue: "",
+          placeholder: "New group name…",
+          onSubmit: (val) => void handleCreateGroup(val),
+          onCancel: () => {
+            creatingGroup = false;
+            renderList();
+          },
+        }),
+      );
+    }
+
+    if (entries.length === 0 && groups.length === 0 && !creatingGroup) {
       const empty = document.createElement("div");
       empty.className = "list-empty";
 
@@ -337,7 +822,7 @@ export function mountWorkspaceView(
       return;
     }
 
-    if (filtered.length === 0) {
+    if (filtering && filtered.length === 0) {
       const empty = document.createElement("div");
       empty.className = "list-empty";
       const p = document.createElement("p");
@@ -347,58 +832,131 @@ export function mountWorkspaceView(
       return;
     }
 
-    for (const entry of filtered) {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "entry-row";
-      row.setAttribute("role", "option");
-      const isActive = entry.id === selectedId && paneMode !== "create";
-      row.classList.toggle("is-active", isActive);
-      row.setAttribute("aria-selected", String(isActive));
-      row.dataset.entryId = entry.id;
-
-      const badge = document.createElement("span");
-      badge.className = "entry-monogram";
-      badge.textContent = getMonogram(entry.title);
-
-      const meta = document.createElement("div");
-      meta.className = "entry-meta";
-
-      const titleEl = document.createElement("div");
-      titleEl.className = "entry-title";
-      titleEl.textContent = entry.title;
-
-      const subEl = document.createElement("div");
-      subEl.className = "entry-username";
-      subEl.textContent = entry.username || entry.url || "No username";
-
-      meta.append(titleEl, subEl);
-
-      if (entry.tags.length > 0) {
-        const tagsRow = document.createElement("div");
-        tagsRow.className = "entry-tags";
-        const visibleTags = entry.tags.slice(0, 2);
-        for (const tag of visibleTags) {
-          const chip = document.createElement("span");
-          chip.className = "chip";
-          chip.textContent = tag;
-          tagsRow.appendChild(chip);
-        }
-        if (entry.tags.length > 2) {
-          const more = document.createElement("span");
-          more.className = "chip chip--muted";
-          more.textContent = `+${entry.tags.length - 2}`;
-          tagsRow.appendChild(more);
-        }
-        meta.appendChild(tagsRow);
+    const renderGroupSection = (
+      title: string,
+      groupKey: string,
+      isCustom: boolean,
+      groupEntries: EntrySummary[],
+    ) => {
+      if (filtering && groupEntries.length === 0) {
+        return;
       }
 
-      row.append(badge, meta);
-      row.addEventListener("click", () => {
-        void selectEntry(entry.id);
-      });
-      frag.appendChild(row);
+      const section = document.createElement("div");
+      section.className = "group-section";
+      section.dataset.groupKey = groupKey;
+
+      const isCollapsed = !filtering && collapsedGroups.has(groupKey);
+
+      if (isCustom && renamingGroup === title) {
+        section.appendChild(
+          renderInlineGroupForm({
+            initialValue: title,
+            placeholder: "Rename group…",
+            onSubmit: (val) => void handleRenameGroup(title, val),
+            onCancel: () => {
+              renamingGroup = null;
+              renderList();
+            },
+          }),
+        );
+      } else {
+        const header = document.createElement("div");
+        header.className = "group-header";
+
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "group-toggle-btn";
+        toggleBtn.setAttribute("aria-expanded", String(!isCollapsed));
+        toggleBtn.append(
+          createIcon(isCollapsed ? "chevronRight" : "chevronDown", 13),
+        );
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "group-name";
+        nameSpan.textContent = title;
+
+        const countSpan = document.createElement("span");
+        countSpan.className = "group-count";
+        countSpan.textContent = String(groupEntries.length);
+
+        toggleBtn.append(nameSpan, countSpan);
+        toggleBtn.addEventListener("click", () => {
+          if (collapsedGroups.has(groupKey)) {
+            collapsedGroups.delete(groupKey);
+          } else {
+            collapsedGroups.add(groupKey);
+          }
+          renderList();
+        });
+
+        header.appendChild(toggleBtn);
+
+        if (isCustom) {
+          const actions = document.createElement("div");
+          actions.className = "group-actions";
+
+          const renameBtn = document.createElement("button");
+          renameBtn.type = "button";
+          renameBtn.className = "icon-btn icon-btn--xs";
+          renameBtn.setAttribute("aria-label", `Rename group ${title}`);
+          renameBtn.title = "Rename group";
+          renameBtn.appendChild(createIcon("edit", 12));
+          renameBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            creatingGroup = false;
+            renamingGroup = title;
+            renderList();
+          });
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "icon-btn icon-btn--xs";
+          delBtn.setAttribute("aria-label", `Delete group ${title}`);
+          delBtn.title = "Delete group";
+          delBtn.appendChild(createIcon("trash", 12));
+          delBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            void handleDeleteGroup(title);
+          });
+
+          actions.append(renameBtn, delBtn);
+          header.appendChild(actions);
+        }
+
+        section.appendChild(header);
+      }
+
+      if (!isCollapsed) {
+        const itemsWrap = document.createElement("div");
+        itemsWrap.className = "group-items";
+
+        if (groupEntries.length === 0) {
+          const hint = document.createElement("div");
+          hint.className = "group-empty-hint";
+          hint.textContent = "Drop entry here";
+          itemsWrap.appendChild(hint);
+        } else {
+          for (const entry of groupEntries) {
+            itemsWrap.appendChild(createEntryRow(entry, groupKey));
+          }
+        }
+
+        section.appendChild(itemsWrap);
+      }
+
+      frag.appendChild(section);
+    };
+
+    for (const g of groups) {
+      const groupEntries = filtered.filter((e) => e.group === g);
+      renderGroupSection(g, g, true, groupEntries);
     }
+
+    const otherEntries = filtered.filter(
+      (e) => e.group === null || !groups.includes(e.group),
+    );
+    renderGroupSection("Other", OTHER_GROUP_KEY, false, otherEntries);
 
     listEl.replaceChildren(frag);
   }
@@ -481,17 +1039,24 @@ export function mountWorkspaceView(
     titleEl.textContent = detail.title;
     titleBlock.appendChild(titleEl);
 
-    if (detail.tags.length > 0) {
-      const tagRow = document.createElement("div");
-      tagRow.className = "detail-tags";
-      for (const tag of detail.tags) {
-        const chip = document.createElement("span");
-        chip.className = "chip";
-        chip.textContent = tag;
-        tagRow.appendChild(chip);
-      }
-      titleBlock.appendChild(tagRow);
+    const tagRow = document.createElement("div");
+    tagRow.className = "detail-tags";
+
+    const groupBadge = document.createElement("span");
+    groupBadge.className = "chip chip--group";
+    groupBadge.append(
+      createIcon("folder", 11),
+      document.createTextNode(detail.group ?? "Other"),
+    );
+    tagRow.appendChild(groupBadge);
+
+    for (const tag of detail.tags) {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.textContent = tag;
+      tagRow.appendChild(chip);
     }
+    titleBlock.appendChild(tagRow);
 
     headerLeft.append(monogram, titleBlock);
 
@@ -733,6 +1298,56 @@ export function mountWorkspaceView(
     applySecretInputHygiene(titleInput);
     titleInput.addEventListener("input", () => setError(null));
 
+    // Group selector
+    const groupSelect = document.createElement("select");
+    groupSelect.id = "entry-group";
+    groupSelect.className = "select";
+
+    const otherOpt = document.createElement("option");
+    otherOpt.value = "";
+    otherOpt.textContent = "Other (Ungrouped)";
+    groupSelect.appendChild(otherOpt);
+
+    for (const g of groups) {
+      const opt = document.createElement("option");
+      opt.value = g;
+      opt.textContent = g;
+      groupSelect.appendChild(opt);
+    }
+
+    const newGroupOpt = document.createElement("option");
+    newGroupOpt.value = NEW_GROUP_SENTINEL;
+    newGroupOpt.textContent = "+ New group…";
+    groupSelect.appendChild(newGroupOpt);
+
+    groupSelect.value = initial?.group && groups.includes(initial.group) ? initial.group : "";
+
+    const newGroupInput = document.createElement("input");
+    newGroupInput.id = "entry-new-group";
+    newGroupInput.type = "text";
+    newGroupInput.className = "input";
+    newGroupInput.placeholder = "Enter new group name…";
+    newGroupInput.hidden = true;
+    applySecretInputHygiene(newGroupInput);
+
+    groupSelect.addEventListener("change", () => {
+      const isCreating = groupSelect.value === NEW_GROUP_SENTINEL;
+      newGroupInput.hidden = !isCreating;
+      if (isCreating) {
+        newGroupInput.focus();
+      } else {
+        newGroupInput.value = "";
+      }
+    });
+
+    const groupField = document.createElement("div");
+    groupField.className = "field";
+    const groupLabel = document.createElement("label");
+    groupLabel.className = "field-label";
+    groupLabel.htmlFor = "entry-group";
+    groupLabel.textContent = "Group";
+    groupField.append(groupLabel, groupSelect, newGroupInput);
+
     // Username
     const usernameInput = document.createElement("input");
     usernameInput.id = "entry-username";
@@ -762,6 +1377,7 @@ export function mountWorkspaceView(
     const genToggleBtn = document.createElement("button");
     genToggleBtn.type = "button";
     genToggleBtn.className = "link-btn";
+    genToggleBtn.setAttribute("aria-expanded", "false");
     genToggleBtn.append(createIcon("sliders", 13), document.createTextNode("Generate"));
 
     pwHeaderRow.append(pwLabel, genToggleBtn);
@@ -901,6 +1517,7 @@ export function mountWorkspaceView(
       strengthMeter.update(currentPreview);
       pwField.setVisible(true);
       genPanel.hidden = true;
+      genToggleBtn.setAttribute("aria-expanded", "false");
       genPreview.textContent = "";
       currentPreview = "";
       showToast("Generated password applied", "success");
@@ -995,6 +1612,7 @@ export function mountWorkspaceView(
 
     form.append(
       wrapField("Title", "entry-title", titleInput),
+      groupField,
       wrapField("Username", "entry-username", usernameInput),
       pwGroup,
       wrapField("Website URL", "entry-url", urlInput),
@@ -1017,6 +1635,18 @@ export function mountWorkspaceView(
         return;
       }
 
+      let rawGroup = "";
+      if (groupSelect.value === NEW_GROUP_SENTINEL) {
+        rawGroup = newGroupInput.value.trim();
+        if (rawGroup.length === 0) {
+          setError("Enter a name for the new group or choose an existing group.");
+          newGroupInput.focus();
+          return;
+        }
+      } else {
+        rawGroup = groupSelect.value.trim();
+      }
+
       const trimmedUrl = urlInput.value.trim();
       const rawNotes = notesInput.value;
       const normalizedInput: UpsertEntryInput = {
@@ -1027,6 +1657,7 @@ export function mountWorkspaceView(
         url: trimmedUrl.length > 0 ? trimmedUrl : null,
         notes: rawNotes.trim().length > 0 ? rawNotes : null,
         tags: normalizeTags(tagsInput.value),
+        group: rawGroup.length > 0 && rawGroup.toLowerCase() !== "other" ? rawGroup : null,
       };
 
       saving = true;
@@ -1039,6 +1670,17 @@ export function mountWorkspaceView(
         const savedSummary = await upsertEntry(normalizedInput);
         if (destroyed) return;
         currentPreview = "";
+        // Sync custom groups cleanly if a new group was created via `+ New group…`.
+        if (savedSummary.group && !groups.includes(savedSummary.group)) {
+          try {
+            const freshStatus = await getVaultStatus();
+            if (!destroyed) {
+              groups = freshStatus.groups;
+            }
+          } catch {
+            groups = [...groups, savedSummary.group];
+          }
+        }
         showToast(isEdit ? "Entry updated" : "Entry saved", "success");
         await refreshEntries(savedSummary.id);
       } catch (err) {
@@ -1173,6 +1815,7 @@ export function mountWorkspaceView(
 
   // --- Event Listeners ---
   searchInput.addEventListener("input", () => {
+    abortDrag();
     searchQuery = searchInput.value;
     clearSearchBtn.hidden = searchQuery.length === 0;
     searchShortcut.hidden = searchQuery.length > 0;
@@ -1214,6 +1857,12 @@ export function mountWorkspaceView(
   const onKeyDown = (e: KeyboardEvent) => {
     if (destroyed) return;
 
+    if (e.key === "Escape" && dragState) {
+      e.preventDefault();
+      abortDrag();
+      return;
+    }
+
     const mod = e.ctrlKey || e.metaKey;
 
     if (mod && e.key.toLowerCase() === "k") {
@@ -1251,22 +1900,24 @@ export function mountWorkspaceView(
     }
 
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      const filtered = getFilteredEntries();
-      if (filtered.length === 0) return;
+      const visible = getVisibleOrderedEntries();
+      if (visible.length === 0) return;
       e.preventDefault();
-      const idx = filtered.findIndex((item) => item.id === selectedId);
+      const idx = visible.findIndex((item) => item.id === selectedId);
       const nextIdx =
         e.key === "ArrowDown"
           ? idx < 0
             ? 0
-            : Math.min(filtered.length - 1, idx + 1)
+            : Math.min(visible.length - 1, idx + 1)
           : idx <= 0
             ? 0
             : idx - 1;
-      const nextEntry = filtered[nextIdx];
+      const nextEntry = visible[nextIdx];
       if (nextEntry && nextEntry.id !== selectedId) {
         void selectEntry(nextEntry.id);
-        const rowEl = listEl.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(nextEntry.id)}"]`);
+        const rowEl = listEl.querySelector<HTMLElement>(
+          `[data-entry-id="${CSS.escape(nextEntry.id)}"]`,
+        );
         rowEl?.scrollIntoView({ block: "nearest" });
       }
     }
@@ -1285,10 +1936,15 @@ export function mountWorkspaceView(
       detailRequestSeq += 1;
       listRequestSeq += 1;
 
+      abortDrag();
       window.removeEventListener("keydown", onKeyDown);
       unsubTheme();
       closeAllModals();
 
+      groups = [];
+      collapsedGroups.clear();
+      creatingGroup = false;
+      renamingGroup = null;
       entries = [];
       selectedId = null;
       selectedDetail = null;

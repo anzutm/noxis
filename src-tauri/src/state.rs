@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
@@ -31,6 +32,7 @@ pub struct VaultStatus {
     pub auto_lock_secs: u64,
     pub clipboard_clear_secs: u64,
     pub close_to_tray: bool,
+    pub groups: Vec<String>,
 }
 
 /// Summary DTO for listing vault entries. Explicitly omits `password` and `notes`.
@@ -41,6 +43,7 @@ pub struct EntrySummary {
     pub username: String,
     pub url: Option<String>,
     pub tags: Vec<String>,
+    pub group: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -53,6 +56,7 @@ impl From<&VaultEntry> for EntrySummary {
             username: entry.username.clone(),
             url: entry.url.clone(),
             tags: entry.tags.clone(),
+            group: entry.group.clone(),
             created_at: entry.created_at,
             updated_at: entry.updated_at,
         }
@@ -69,6 +73,7 @@ pub struct EntryDetail {
     pub url: Option<String>,
     pub notes: Option<String>,
     pub tags: Vec<String>,
+    pub group: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -83,6 +88,7 @@ impl From<&VaultEntry> for EntryDetail {
             url: entry.url.clone(),
             notes: entry.notes.clone(),
             tags: entry.tags.clone(),
+            group: entry.group.clone(),
             created_at: entry.created_at,
             updated_at: entry.updated_at,
         }
@@ -99,6 +105,7 @@ impl fmt::Debug for EntryDetail {
             .field("url", &self.url)
             .field("notes", &self.notes.as_ref().map(|_| "[REDACTED]"))
             .field("tags", &self.tags)
+            .field("group", &self.group)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
             .finish()
@@ -114,6 +121,7 @@ impl Zeroize for EntryDetail {
         self.url.zeroize();
         self.notes.zeroize();
         self.tags.zeroize();
+        self.group.zeroize();
         self.created_at.zeroize();
         self.updated_at.zeroize();
     }
@@ -137,6 +145,8 @@ pub struct UpsertEntryInput {
     pub url: Option<String>,
     pub notes: Option<String>,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 impl fmt::Debug for UpsertEntryInput {
@@ -149,6 +159,7 @@ impl fmt::Debug for UpsertEntryInput {
             .field("url", &self.url)
             .field("notes", &self.notes.as_ref().map(|_| "[REDACTED]"))
             .field("tags", &self.tags)
+            .field("group", &self.group)
             .finish()
     }
 }
@@ -162,6 +173,7 @@ impl Zeroize for UpsertEntryInput {
         self.url.zeroize();
         self.notes.zeroize();
         self.tags.zeroize();
+        self.group.zeroize();
     }
 }
 
@@ -189,9 +201,9 @@ struct SessionInner {
 
 impl SessionInner {
     fn status(&self) -> VaultStatus {
-        let (unlocked, entry_count) = match &self.session {
-            Some(s) => (true, s.vault.entries.len()),
-            None => (false, 0),
+        let (unlocked, entry_count, groups) = match &self.session {
+            Some(s) => (true, s.vault.entries.len(), s.vault.groups.clone()),
+            None => (false, 0, Vec::new()),
         };
         VaultStatus {
             exists: self.vault_path.exists(),
@@ -200,6 +212,7 @@ impl SessionInner {
             auto_lock_secs: self.auto_lock_secs,
             clipboard_clear_secs: crate::clipboard::DEFAULT_CLIPBOARD_CLEAR_SECS,
             close_to_tray: self.close_to_tray,
+            groups,
         }
     }
 }
@@ -431,6 +444,9 @@ impl AppState {
             let session_gen = inner.session_gen;
             let now = vault::current_unix_timestamp();
 
+            let normalized_group =
+                normalize_group_for_vault(input.group.as_deref(), &mut candidate.groups);
+
             let summary = match input.id.as_deref() {
                 Some(target_id) => {
                     let entry = candidate
@@ -444,13 +460,14 @@ impl AppState {
                     entry.url = input.url.clone();
                     entry.notes = input.notes.clone();
                     entry.tags = input.tags.clone();
+                    entry.group = normalized_group;
                     entry.updated_at = now;
                     let summary = EntrySummary::from(&*entry);
                     candidate.updated_at = now;
                     summary
                 }
                 None => {
-                    let entry = VaultEntry::new(
+                    let mut entry = VaultEntry::new(
                         input.title.clone(),
                         input.username.clone(),
                         input.password.clone(),
@@ -458,6 +475,7 @@ impl AppState {
                         input.notes.clone(),
                         input.tags.clone(),
                     )?;
+                    entry.group = normalized_group;
                     let summary = EntrySummary::from(&entry);
                     candidate.entries.push(entry);
                     candidate.updated_at = now;
@@ -596,6 +614,313 @@ impl AppState {
         inner.last_activity = Some(Instant::now());
         Ok(())
     }
+
+    /// Create a new custom group, saving atomically disk-first.
+    pub async fn create_group(&self, name: String) -> Result<Vec<String>, VaultError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(VaultError::InvalidInput(
+                "group name cannot be empty".to_string(),
+            ));
+        }
+        if trimmed.eq_ignore_ascii_case("other") {
+            return Err(VaultError::InvalidInput(
+                "\"Other\" is reserved for ungrouped entries".to_string(),
+            ));
+        }
+
+        let _io_guard = self.io_lock.lock().await;
+
+        let (vault_path, expected_gen, mut candidate_vault, candidate_pw) = {
+            let mut inner = self.lock_inner();
+            let Some(session) = inner.session.as_ref() else {
+                return Err(VaultError::VaultLocked);
+            };
+
+            if session
+                .vault
+                .groups
+                .iter()
+                .any(|g| g.eq_ignore_ascii_case(trimmed))
+            {
+                return Err(VaultError::InvalidInput(
+                    "a group with this name already exists".to_string(),
+                ));
+            }
+
+            let mut candidate = session.vault.clone();
+            candidate.groups.push(trimmed.to_string());
+            candidate.updated_at = vault::current_unix_timestamp();
+
+            let pw = session.master_password.clone();
+            let path = inner.vault_path.clone();
+            let session_gen = inner.session_gen;
+            inner.last_activity = Some(Instant::now());
+            (path, session_gen, candidate, pw)
+        };
+
+        candidate_vault =
+            tauri::async_runtime::spawn_blocking(move || -> Result<Vault, VaultError> {
+                vault::save_vault(&vault_path, &candidate_vault, &candidate_pw)?;
+                Ok(candidate_vault)
+            })
+            .await
+            .map_err(|_| VaultError::CryptoError)??;
+
+        let mut inner = self.lock_inner();
+        if inner.session_gen != expected_gen {
+            return Err(VaultError::VaultLocked);
+        }
+        let Some(session) = inner.session.as_mut() else {
+            return Err(VaultError::VaultLocked);
+        };
+        let groups = candidate_vault.groups.clone();
+        session.vault = candidate_vault;
+        inner.last_activity = Some(Instant::now());
+        Ok(groups)
+    }
+
+    /// Rename an existing custom group and update all matching entries, saving atomically disk-first.
+    pub async fn rename_group(
+        &self,
+        old_name: String,
+        new_name: String,
+    ) -> Result<Vec<String>, VaultError> {
+        let trimmed_new = new_name.trim();
+        if trimmed_new.is_empty() {
+            return Err(VaultError::InvalidInput(
+                "group name cannot be empty".to_string(),
+            ));
+        }
+        if trimmed_new.eq_ignore_ascii_case("other") {
+            return Err(VaultError::InvalidInput(
+                "\"Other\" is reserved for ungrouped entries".to_string(),
+            ));
+        }
+
+        let _io_guard = self.io_lock.lock().await;
+
+        let (vault_path, expected_gen, mut candidate_vault, candidate_pw) = {
+            let mut inner = self.lock_inner();
+            let Some(session) = inner.session.as_ref() else {
+                return Err(VaultError::VaultLocked);
+            };
+
+            let idx = session
+                .vault
+                .groups
+                .iter()
+                .position(|g| g == &old_name)
+                .ok_or_else(|| VaultError::InvalidInput("group not found".to_string()))?;
+
+            if session
+                .vault
+                .groups
+                .iter()
+                .enumerate()
+                .any(|(i, g)| i != idx && g.eq_ignore_ascii_case(trimmed_new))
+            {
+                return Err(VaultError::InvalidInput(
+                    "a group with this name already exists".to_string(),
+                ));
+            }
+
+            let mut candidate = session.vault.clone();
+            candidate.groups[idx] = trimmed_new.to_string();
+            for entry in &mut candidate.entries {
+                if entry.group.as_deref() == Some(old_name.as_str()) {
+                    entry.group = Some(trimmed_new.to_string());
+                }
+            }
+            candidate.updated_at = vault::current_unix_timestamp();
+
+            let pw = session.master_password.clone();
+            let path = inner.vault_path.clone();
+            let session_gen = inner.session_gen;
+            inner.last_activity = Some(Instant::now());
+            (path, session_gen, candidate, pw)
+        };
+
+        candidate_vault =
+            tauri::async_runtime::spawn_blocking(move || -> Result<Vault, VaultError> {
+                vault::save_vault(&vault_path, &candidate_vault, &candidate_pw)?;
+                Ok(candidate_vault)
+            })
+            .await
+            .map_err(|_| VaultError::CryptoError)??;
+
+        let mut inner = self.lock_inner();
+        if inner.session_gen != expected_gen {
+            return Err(VaultError::VaultLocked);
+        }
+        let Some(session) = inner.session.as_mut() else {
+            return Err(VaultError::VaultLocked);
+        };
+        let groups = candidate_vault.groups.clone();
+        session.vault = candidate_vault;
+        inner.last_activity = Some(Instant::now());
+        Ok(groups)
+    }
+
+    /// Delete a custom group and move all its entries safely into `Other` (`group: None`).
+    pub async fn delete_group(&self, name: String) -> Result<Vec<String>, VaultError> {
+        let _io_guard = self.io_lock.lock().await;
+
+        let (vault_path, expected_gen, mut candidate_vault, candidate_pw) = {
+            let mut inner = self.lock_inner();
+            let Some(session) = inner.session.as_ref() else {
+                return Err(VaultError::VaultLocked);
+            };
+
+            let idx = session
+                .vault
+                .groups
+                .iter()
+                .position(|g| g == &name)
+                .ok_or_else(|| VaultError::InvalidInput("group not found".to_string()))?;
+
+            let mut candidate = session.vault.clone();
+            candidate.groups.remove(idx);
+            for entry in &mut candidate.entries {
+                if entry.group.as_deref() == Some(name.as_str()) {
+                    entry.group = None;
+                }
+            }
+            candidate.updated_at = vault::current_unix_timestamp();
+
+            let pw = session.master_password.clone();
+            let path = inner.vault_path.clone();
+            let session_gen = inner.session_gen;
+            inner.last_activity = Some(Instant::now());
+            (path, session_gen, candidate, pw)
+        };
+
+        candidate_vault =
+            tauri::async_runtime::spawn_blocking(move || -> Result<Vault, VaultError> {
+                vault::save_vault(&vault_path, &candidate_vault, &candidate_pw)?;
+                Ok(candidate_vault)
+            })
+            .await
+            .map_err(|_| VaultError::CryptoError)??;
+
+        let mut inner = self.lock_inner();
+        if inner.session_gen != expected_gen {
+            return Err(VaultError::VaultLocked);
+        }
+        let Some(session) = inner.session.as_mut() else {
+            return Err(VaultError::VaultLocked);
+        };
+        let groups = candidate_vault.groups.clone();
+        session.vault = candidate_vault;
+        inner.last_activity = Some(Instant::now());
+        Ok(groups)
+    }
+
+    /// Reorder all entries according to `ordered_ids` (must be an exact permutation) and
+    /// optionally move `moved_id` into `target_group` (`None` = `"Other"`), saving disk-first.
+    pub async fn reorder_entries(
+        &self,
+        ordered_ids: Vec<String>,
+        moved_id: Option<String>,
+        target_group: Option<String>,
+    ) -> Result<Vec<EntrySummary>, VaultError> {
+        let _io_guard = self.io_lock.lock().await;
+
+        let (vault_path, expected_gen, mut candidate_vault, candidate_pw) = {
+            let mut inner = self.lock_inner();
+            let Some(session) = inner.session.as_ref() else {
+                return Err(VaultError::VaultLocked);
+            };
+
+            if ordered_ids.len() != session.vault.entries.len() {
+                return Err(VaultError::InvalidInput(
+                    "ordered_ids must contain every entry exactly once".to_string(),
+                ));
+            }
+
+            let mut seen = HashSet::with_capacity(ordered_ids.len());
+            for id in &ordered_ids {
+                if !seen.insert(id.as_str()) {
+                    return Err(VaultError::InvalidInput(
+                        "ordered_ids contains duplicate entry IDs".to_string(),
+                    ));
+                }
+            }
+
+            let mut candidate = session.vault.clone();
+            let mut by_id: HashMap<String, VaultEntry> = candidate
+                .entries
+                .drain(..)
+                .map(|e| (e.id.clone(), e))
+                .collect();
+
+            let now = vault::current_unix_timestamp();
+            let normalized_target = if moved_id.is_some() {
+                normalize_group_for_vault(target_group.as_deref(), &mut candidate.groups)
+            } else {
+                None
+            };
+
+            let mut reordered = Vec::with_capacity(ordered_ids.len());
+            for id in &ordered_ids {
+                let mut entry = by_id.remove(id).ok_or_else(|| {
+                    VaultError::InvalidInput("ordered_ids contains an unknown entry ID".to_string())
+                })?;
+                if moved_id.as_deref() == Some(id.as_str()) {
+                    entry.group = normalized_target.clone();
+                    entry.updated_at = now;
+                }
+                reordered.push(entry);
+            }
+
+            candidate.entries = reordered;
+            candidate.updated_at = now;
+
+            let pw = session.master_password.clone();
+            let path = inner.vault_path.clone();
+            let session_gen = inner.session_gen;
+            inner.last_activity = Some(Instant::now());
+            (path, session_gen, candidate, pw)
+        };
+
+        candidate_vault =
+            tauri::async_runtime::spawn_blocking(move || -> Result<Vault, VaultError> {
+                vault::save_vault(&vault_path, &candidate_vault, &candidate_pw)?;
+                Ok(candidate_vault)
+            })
+            .await
+            .map_err(|_| VaultError::CryptoError)??;
+
+        let mut inner = self.lock_inner();
+        if inner.session_gen != expected_gen {
+            return Err(VaultError::VaultLocked);
+        }
+        let Some(session) = inner.session.as_mut() else {
+            return Err(VaultError::VaultLocked);
+        };
+        let summaries = candidate_vault
+            .entries
+            .iter()
+            .map(EntrySummary::from)
+            .collect();
+        session.vault = candidate_vault;
+        inner.last_activity = Some(Instant::now());
+        Ok(summaries)
+    }
+}
+
+/// Trim group name, map empty or `"Other"` (case-insensitive) to `None`, reuse canonical
+/// casing if the group already exists, or append it to `groups`.
+fn normalize_group_for_vault(raw: Option<&str>, groups: &mut Vec<String>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("other") {
+        return None;
+    }
+    if let Some(existing) = groups.iter().find(|g| g.eq_ignore_ascii_case(trimmed)) {
+        return Some(existing.clone());
+    }
+    groups.push(trimmed.to_string());
+    Some(trimmed.to_string())
 }
 
 /// Pure-Rust constant-time byte slice equality check without timing short-circuits.
@@ -683,6 +1008,7 @@ mod tests {
                 auto_lock_secs: DEFAULT_AUTO_LOCK_SECS,
                 clipboard_clear_secs: crate::clipboard::DEFAULT_CLIPBOARD_CLEAR_SECS,
                 close_to_tray: true,
+                groups: vec![],
             }
         );
 
@@ -735,6 +1061,7 @@ mod tests {
                         url: None,
                         notes: None,
                         tags: vec![],
+                        group: None,
                     })
                     .await,
                 Err(VaultError::InvalidInput(_))
@@ -750,6 +1077,7 @@ mod tests {
                     url: Some("https://github.com".to_string()),
                     notes: Some("private-recovery-codes".to_string()),
                     tags: vec!["dev".to_string()],
+                    group: None,
                 })
                 .await
                 .expect("create upsert should succeed");
@@ -784,6 +1112,7 @@ mod tests {
                     url: Some("https://ghe.example".to_string()),
                     notes: None,
                     tags: vec!["work".to_string()],
+                    group: None,
                 })
                 .await
                 .expect("update upsert should succeed");
@@ -803,6 +1132,7 @@ mod tests {
                         url: None,
                         notes: None,
                         tags: vec![],
+                        group: None,
                     })
                     .await,
                 Err(VaultError::EntryNotFound)
@@ -849,6 +1179,7 @@ mod tests {
                     url: None,
                     notes: None,
                     tags: vec![],
+                    group: None,
                 })
                 .await
                 .expect("upsert should succeed");
@@ -927,6 +1258,7 @@ mod tests {
                     url: None,
                     notes: None,
                     tags: vec![],
+                    group: None,
                 })
                 .await
                 .expect("initial upsert should succeed");
@@ -946,6 +1278,7 @@ mod tests {
                         url: None,
                         notes: None,
                         tags: vec![],
+                        group: None,
                     })
                     .await,
                 Err(VaultError::IoError(_))
@@ -1026,6 +1359,217 @@ mod tests {
                 inner.last_activity.expect("last_activity should be set")
             };
             assert!(refreshed >= base2);
+        });
+    }
+
+    #[test]
+    fn custom_groups_crud_and_other_fallback() {
+        let dir = TempDirGuard::new("groups-crud");
+        let state = AppState::new(dir.vault_path());
+
+        tauri::async_runtime::block_on(async {
+            state
+                .init_vault(Zeroizing::new("groups-pass".to_string()))
+                .await
+                .expect("init should succeed");
+
+            // Invalid group names rejected.
+            assert!(matches!(
+                state.create_group("   ".to_string()).await,
+                Err(VaultError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                state.create_group("Other".to_string()).await,
+                Err(VaultError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                state.create_group("other".to_string()).await,
+                Err(VaultError::InvalidInput(_))
+            ));
+
+            // Create custom groups and reject case-insensitive duplicates.
+            let g1 = state
+                .create_group("Google".to_string())
+                .await
+                .expect("create Google should succeed");
+            assert_eq!(g1, vec!["Google".to_string()]);
+            assert!(matches!(
+                state.create_group("google".to_string()).await,
+                Err(VaultError::InvalidInput(_))
+            ));
+
+            let g2 = state
+                .create_group("Work".to_string())
+                .await
+                .expect("create Work should succeed");
+            assert_eq!(g2, vec!["Google".to_string(), "Work".to_string()]);
+
+            // Create entry inside Google group.
+            let entry = state
+                .upsert_entry(UpsertEntryInput {
+                    id: None,
+                    title: "Gmail".to_string(),
+                    username: "alice@gmail.com".to_string(),
+                    password: "pw".to_string(),
+                    url: None,
+                    notes: None,
+                    tags: vec![],
+                    group: Some("Google".to_string()),
+                })
+                .await
+                .expect("upsert in group should succeed");
+            assert_eq!(entry.group.as_deref(), Some("Google"));
+
+            // Rename group updates both Vault.groups and matching entry.
+            let renamed = state
+                .rename_group("Google".to_string(), "Google Personal".to_string())
+                .await
+                .expect("rename should succeed");
+            assert_eq!(
+                renamed,
+                vec!["Google Personal".to_string(), "Work".to_string()]
+            );
+            let entries = state.list_entries().expect("list should succeed");
+            assert_eq!(entries[0].group.as_deref(), Some("Google Personal"));
+
+            // Delete group moves entries safely into Other (group = None) without deleting them.
+            let after_del = state
+                .delete_group("Google Personal".to_string())
+                .await
+                .expect("delete_group should succeed");
+            assert_eq!(after_del, vec!["Work".to_string()]);
+
+            state.lock();
+            let status = state
+                .unlock_vault(Zeroizing::new("groups-pass".to_string()))
+                .await
+                .expect("unlock should succeed");
+            assert_eq!(status.groups, vec!["Work".to_string()]);
+            let reloaded = state.list_entries().expect("list should succeed");
+            assert_eq!(reloaded.len(), 1);
+            assert_eq!(reloaded[0].group, None);
+        });
+    }
+
+    #[test]
+    fn reorder_entries_persists_order_and_group_move() {
+        let dir = TempDirGuard::new("reorder");
+        let state = AppState::new(dir.vault_path());
+
+        tauri::async_runtime::block_on(async {
+            state
+                .init_vault(Zeroizing::new("reorder-pass".to_string()))
+                .await
+                .expect("init should succeed");
+            state
+                .create_group("Social".to_string())
+                .await
+                .expect("create Social should succeed");
+
+            let a = state
+                .upsert_entry(UpsertEntryInput {
+                    id: None,
+                    title: "Alpha".to_string(),
+                    username: "a".to_string(),
+                    password: "p".to_string(),
+                    url: None,
+                    notes: None,
+                    tags: vec![],
+                    group: None,
+                })
+                .await
+                .expect("create A");
+            let b = state
+                .upsert_entry(UpsertEntryInput {
+                    id: None,
+                    title: "Beta".to_string(),
+                    username: "b".to_string(),
+                    password: "p".to_string(),
+                    url: None,
+                    notes: None,
+                    tags: vec![],
+                    group: None,
+                })
+                .await
+                .expect("create B");
+            let c = state
+                .upsert_entry(UpsertEntryInput {
+                    id: None,
+                    title: "Gamma".to_string(),
+                    username: "c".to_string(),
+                    password: "p".to_string(),
+                    url: None,
+                    notes: None,
+                    tags: vec![],
+                    group: Some("Social".to_string()),
+                })
+                .await
+                .expect("create C");
+
+            // Invalid permutations rejected.
+            assert!(matches!(
+                state
+                    .reorder_entries(vec![a.id.clone(), b.id.clone()], None, None)
+                    .await,
+                Err(VaultError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                state
+                    .reorder_entries(vec![a.id.clone(), a.id.clone(), c.id.clone()], None, None)
+                    .await,
+                Err(VaultError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                state
+                    .reorder_entries(
+                        vec![a.id.clone(), b.id.clone(), "unknown".to_string()],
+                        None,
+                        None
+                    )
+                    .await,
+                Err(VaultError::InvalidInput(_))
+            ));
+
+            // Reorder [C, B, A] and move B into Social.
+            let updated = state
+                .reorder_entries(
+                    vec![c.id.clone(), b.id.clone(), a.id.clone()],
+                    Some(b.id.clone()),
+                    Some("Social".to_string()),
+                )
+                .await
+                .expect("reorder should succeed");
+            assert_eq!(
+                updated.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+                vec![c.id.as_str(), b.id.as_str(), a.id.as_str()]
+            );
+            assert_eq!(updated[1].group.as_deref(), Some("Social"));
+
+            // Move C back to Other (target_group = None).
+            let moved_other = state
+                .reorder_entries(
+                    vec![b.id.clone(), a.id.clone(), c.id.clone()],
+                    Some(c.id.clone()),
+                    None,
+                )
+                .await
+                .expect("move to Other should succeed");
+            assert_eq!(moved_other[2].group, None);
+
+            // Persist across lock & unlock.
+            state.lock();
+            state
+                .unlock_vault(Zeroizing::new("reorder-pass".to_string()))
+                .await
+                .expect("re-unlock should succeed");
+            let persisted = state.list_entries().expect("list should succeed");
+            assert_eq!(
+                persisted.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+                vec![b.id.as_str(), a.id.as_str(), c.id.as_str()]
+            );
+            assert_eq!(persisted[0].group.as_deref(), Some("Social"));
+            assert_eq!(persisted[1].group, None);
+            assert_eq!(persisted[2].group, None);
         });
     }
 }

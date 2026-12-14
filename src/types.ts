@@ -27,6 +27,7 @@ export interface VaultStatus {
   auto_lock_secs: number;
   clipboard_clear_secs: number;
   close_to_tray: boolean;
+  groups: string[];
 }
 
 export interface EntrySummary {
@@ -35,6 +36,7 @@ export interface EntrySummary {
   username: string;
   url: string | null;
   tags: string[];
+  group: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -52,6 +54,7 @@ export interface UpsertEntryInput {
   url: string | null;
   notes: string | null;
   tags: string[];
+  group: string | null;
 }
 
 export interface PasswordGenOptions {

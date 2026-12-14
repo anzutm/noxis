@@ -59,6 +59,30 @@ export async function setClipboardClearTimeout(seconds: number): Promise<void> {
   return invoke<void>("set_clipboard_clear_timeout", { seconds });
 }
 
+export async function createGroup(name: string): Promise<string[]> {
+  return invoke<string[]>("create_group", { name });
+}
+
+export async function renameGroup(oldName: string, newName: string): Promise<string[]> {
+  return invoke<string[]>("rename_group", { oldName, newName });
+}
+
+export async function deleteGroup(name: string): Promise<string[]> {
+  return invoke<string[]>("delete_group", { name });
+}
+
+export async function reorderEntries(
+  orderedIds: string[],
+  movedId: string | null,
+  targetGroup: string | null,
+): Promise<EntrySummary[]> {
+  return invoke<EntrySummary[]>("reorder_entries", {
+    orderedIds,
+    movedId,
+    targetGroup,
+  });
+}
+
 export async function listEntries(): Promise<EntrySummary[]> {
   return invoke<EntrySummary[]>("list_entries");
 }

@@ -60,6 +60,10 @@ pub fn run() {
             commands::copy_to_clipboard,
             commands::clear_clipboard,
             commands::set_clipboard_clear_timeout,
+            commands::create_group,
+            commands::rename_group,
+            commands::delete_group,
+            commands::reorder_entries,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

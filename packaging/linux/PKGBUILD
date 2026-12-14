@@ -13,8 +13,7 @@ sha256sums=()
 build() {
   cd "$startdir/../.."
   npm ci
-  npm run build
-  cargo build --release --locked --manifest-path src-tauri/Cargo.toml
+  npx tauri build --no-bundle -- --locked
 }
 
 package() {

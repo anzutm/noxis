@@ -65,12 +65,13 @@ npm run tauri dev
 
 ### Production Release Binary
 
-Always build the frontend (`dist/`) **before** compiling the Rust release binary so the latest frontend assets are embedded:
+Use Tauri's CLI so the production frontend (`dist/`) is built and embedded via `custom-protocol` (instead of `devUrl`):
 
 ```bash
-npm run build
-cargo build --release --manifest-path src-tauri/Cargo.toml
+npx tauri build --no-bundle
 ```
+
+*(Or, if invoking Cargo directly after `npm run build`, pass `--features tauri/custom-protocol`.)*
 
 The stripped release binary is written to `src-tauri/target/release/noxis`.
 

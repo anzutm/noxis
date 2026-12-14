@@ -41,6 +41,11 @@ pub enum VaultError {
     /// never user passwords, keys, notes, or secret input values.
     #[error("invalid input: {0}")]
     InvalidInput(String),
+
+    /// Security invariant: callers MUST only pass static/safe error descriptions,
+    /// never clipboard contents or secret values.
+    #[error("clipboard error: {0}")]
+    ClipboardError(String),
 }
 
 impl VaultError {
@@ -58,6 +63,7 @@ impl VaultError {
             Self::VaultLocked => "VAULT_LOCKED",
             Self::EntryNotFound => "ENTRY_NOT_FOUND",
             Self::InvalidInput(_) => "INVALID_INPUT",
+            Self::ClipboardError(_) => "CLIPBOARD_ERROR",
         }
     }
 }

@@ -1,22 +1,47 @@
+pub mod clipboard;
 pub mod commands;
 pub mod crypto;
 pub mod error;
 pub mod generator;
 pub mod state;
+pub mod tray;
 pub mod vault;
 
+use tauri::{Manager, WindowEvent};
+
+use crate::clipboard::ClipboardState;
 use crate::state::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app_state = AppState::with_default_path().expect("failed to resolve default vault path");
+    let clipboard_state = ClipboardState::new();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(app_state)
+        .manage(clipboard_state)
         .setup(|app| {
+            tray::setup_tray(app)?;
             state::spawn_auto_lock_watcher(app.handle().clone());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if app.state::<AppState>().close_to_tray() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    app.state::<AppState>().lock();
+                    let _ = app
+                        .state::<ClipboardState>()
+                        .smart_clear_sync(None, "vault_locked", None);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::vault_status,
@@ -25,12 +50,16 @@ pub fn run() {
             commands::lock_vault,
             commands::touch_activity,
             commands::set_auto_lock_timeout,
+            commands::set_close_to_tray,
             commands::list_entries,
             commands::get_entry_secret,
             commands::upsert_entry,
             commands::delete_entry,
             commands::change_master_password,
             commands::generate_password,
+            commands::copy_to_clipboard,
+            commands::clear_clipboard,
+            commands::set_clipboard_clear_timeout,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

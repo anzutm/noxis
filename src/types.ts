@@ -12,6 +12,7 @@ export type VaultErrorCode =
   | "VAULT_LOCKED"
   | "ENTRY_NOT_FOUND"
   | "INVALID_INPUT"
+  | "CLIPBOARD_ERROR"
   | "UNKNOWN";
 
 export interface VaultErrorPayload {
@@ -24,6 +25,8 @@ export interface VaultStatus {
   unlocked: boolean;
   entry_count: number;
   auto_lock_secs: number;
+  clipboard_clear_secs: number;
+  close_to_tray: boolean;
 }
 
 export interface EntrySummary {
@@ -62,4 +65,12 @@ export interface PasswordGenOptions {
 
 export interface VaultLockedPayload {
   reason: "auto_lock" | "manual";
+}
+
+export interface CopyClipboardResult {
+  cleared_in_secs: number | null;
+}
+
+export interface ClipboardClearedPayload {
+  reason: "timeout" | "vault_locked" | "manual";
 }

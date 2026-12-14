@@ -81,6 +81,8 @@ export function mountWorkspaceView(
 ): WorkspaceViewHandle {
   let destroyed = false;
   let autoLockSecs = options.initialStatus.auto_lock_secs;
+  let clipboardClearSecs = options.initialStatus.clipboard_clear_secs;
+  let closeToTray = options.initialStatus.close_to_tray;
 
   let entries: EntrySummary[] = [];
   let searchQuery = "";
@@ -248,14 +250,23 @@ export function mountWorkspaceView(
     }
   }
 
-  async function copyFieldValue(value: string, label: string, btn?: HTMLButtonElement): Promise<void> {
-    const ok = await copyToClipboard(value);
+  async function copyFieldValue(
+    value: string,
+    label: string,
+    sensitive: boolean,
+    btn?: HTMLButtonElement,
+  ): Promise<void> {
+    const res = await copyToClipboard(value, sensitive);
     if (destroyed) return;
-    if (!ok) {
-      showToast(`Unable to copy ${label.toLowerCase()} to clipboard`, "error");
+    if (!res.ok) {
+      showToast(res.error ?? `Unable to copy ${label.toLowerCase()} to clipboard`, "error");
       return;
     }
-    showToast(`${label} copied`, "success");
+    const toastMsg =
+      sensitive && res.clearedInSecs !== null
+        ? `${label} copied · clears in ${res.clearedInSecs}s`
+        : `${label} copied`;
+    showToast(toastMsg, "success");
     if (btn) {
       btn.replaceChildren(createIcon("check", 15));
       btn.classList.add("is-copied");
@@ -564,7 +575,7 @@ export function mountWorkspaceView(
       copyPwBtn.title = "Copy password";
       copyPwBtn.appendChild(createIcon("copy", 15));
       copyPwBtn.addEventListener("click", () => {
-        void copyFieldValue(detail.password, "Password", copyPwBtn);
+        void copyFieldValue(detail.password, "Password", true, copyPwBtn);
       });
 
       pwActions.append(revealBtn, copyPwBtn);
@@ -607,7 +618,7 @@ export function mountWorkspaceView(
       copyNotesBtn.appendChild(createIcon("copy", 15));
       copyNotesBtn.addEventListener("click", () => {
         if (detail.notes) {
-          void copyFieldValue(detail.notes, "Notes", copyNotesBtn);
+          void copyFieldValue(detail.notes, "Notes", true, copyNotesBtn);
         }
       });
 
@@ -675,7 +686,7 @@ export function mountWorkspaceView(
       copyBtn.title = `Copy ${cfg.copyLabel.toLowerCase()}`;
       copyBtn.appendChild(createIcon("copy", 15));
       copyBtn.addEventListener("click", () => {
-        void copyFieldValue(copyVal, cfg.copyLabel, copyBtn);
+        void copyFieldValue(copyVal, cfg.copyLabel, false, copyBtn);
       });
       actions.appendChild(copyBtn);
     }
@@ -1185,8 +1196,16 @@ export function mountWorkspaceView(
   settingsBtn.addEventListener("click", () => {
     openSettingsModal({
       autoLockSecs,
+      clipboardClearSecs,
+      closeToTray,
       onAutoLockChanged: (secs) => {
         autoLockSecs = secs;
+      },
+      onClipboardClearChanged: (secs) => {
+        clipboardClearSecs = secs;
+      },
+      onCloseToTrayChanged: (enabled) => {
+        closeToTray = enabled;
       },
       onVaultLocked: () => options.onVaultLocked("auto_lock"),
     });

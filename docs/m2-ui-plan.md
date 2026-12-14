@@ -28,31 +28,34 @@ This plan covers **Stage 3 (`m2`)** of Noxis: a sharp, offline-first, Vanilla Ty
 Verified directly against `src-tauri/src/{commands,state,error,generator}.rs`, `src-tauri/capabilities/default.json`, `src-tauri/gen/schemas/desktop-schema.json`, and `@tauri-apps/api 2.13.0`:
 
 ### Capabilities Verification
+
 - `src-tauri/capabilities/default.json` already grants `"core:default"`.
 - Verified in `src-tauri/gen/schemas/desktop-schema.json`: `"core:default"` includes `"core:event:default"`, which grants `allow-listen`, `allow-unlisten`, `allow-emit`, and `allow-emit-to`.
 - **Result:** No changes to `src-tauri/capabilities/default.json` are needed for `listen<VaultLockedPayload>("vault-locked", ...)`.
 
 ### Exact IPC Contract (Command Names, Parameter Casing & DTO Shapes)
+
 In Tauri v2, top-level `#[tauri::command]` argument names are automatically mapped from Rust `snake_case` to JS `camelCase`, while inner serde struct fields remain exact Rust `snake_case` (none of our Rust DTOs use `#[serde(rename_all = "camelCase")]`):
 
-| Rust Command | JS `invoke` Args | Return Type |
-| --- | --- | --- |
-| `vault_status` | *(none)* | `VaultStatus` |
-| `init_vault` | `{ masterPassword: string }` | `VaultStatus` |
-| `unlock_vault` | `{ masterPassword: string }` | `VaultStatus` |
-| `lock_vault` | *(none)* | `void` |
-| `touch_activity` | *(none)* | `void` |
-| `set_auto_lock_timeout` | `{ seconds: number }` | `void` |
-| `list_entries` | *(none)* | `EntrySummary[]` |
-| `get_entry_secret` | `{ id: string }` | `EntryDetail` |
-| `upsert_entry` | `{ input: UpsertEntryInput }` | `EntrySummary` |
-| `delete_entry` | `{ id: string }` | `void` |
-| `change_master_password` | `{ currentPassword: string, newPassword: string }` | `void` |
-| `generate_password` | `{ options: PasswordGenOptions \| null }` | `string` |
+| Rust Command             | JS `invoke` Args                                   | Return Type      |
+| ------------------------ | -------------------------------------------------- | ---------------- |
+| `vault_status`           | _(none)_                                           | `VaultStatus`    |
+| `init_vault`             | `{ masterPassword: string }`                       | `VaultStatus`    |
+| `unlock_vault`           | `{ masterPassword: string }`                       | `VaultStatus`    |
+| `lock_vault`             | _(none)_                                           | `void`           |
+| `touch_activity`         | _(none)_                                           | `void`           |
+| `set_auto_lock_timeout`  | `{ seconds: number }`                              | `void`           |
+| `list_entries`           | _(none)_                                           | `EntrySummary[]` |
+| `get_entry_secret`       | `{ id: string }`                                   | `EntryDetail`    |
+| `upsert_entry`           | `{ input: UpsertEntryInput }`                      | `EntrySummary`   |
+| `delete_entry`           | `{ id: string }`                                   | `void`           |
+| `change_master_password` | `{ currentPassword: string, newPassword: string }` | `void`           |
+| `generate_password`      | `{ options: PasswordGenOptions \| null }`          | `string`         |
 
 **Exact DTO Field Names (`snake_case`):**
+
 - `VaultStatus`: `{ exists: boolean; unlocked: boolean; entry_count: number; auto_lock_secs: number }`
-- `EntrySummary`: `{ id: string; title: string; username: string; url: string | null; tags: string[]; created_at: number; updated_at: number }` *(no `password`, no `notes`)*
+- `EntrySummary`: `{ id: string; title: string; username: string; url: string | null; tags: string[]; created_at: number; updated_at: number }` _(no `password`, no `notes`)_
 - `EntryDetail`: `{ id: string; title: string; username: string; password: string; url: string | null; notes: string | null; tags: string[]; created_at: number; updated_at: number }`
 - `UpsertEntryInput`: `{ id: string | null; title: string; username: string; password: string; url: string | null; notes: string | null; tags: string[] }`
 - `PasswordGenOptions`: `{ length: number; uppercase: boolean; lowercase: boolean; digits: boolean; symbols: boolean; exclude_ambiguous: boolean }`
@@ -81,31 +84,31 @@ In Tauri v2, top-level `#[tauri::command]` argument names are automatically mapp
 
 Complete CSS custom property palette under `:root[data-theme="dark"]` (default) and `:root[data-theme="light"]`:
 
-| Token | Dark (`data-theme="dark"`) | Light (`data-theme="light"`) | Role |
-| --- | --- | --- | --- |
-| `--bg-app` | `#141416` | `#F5F5F6` | Root window canvas |
-| `--bg-sidebar` | `#111113` | `#EEEEF0` | Top bar & entry list column |
-| `--bg-surface` | `#1A1A1D` | `#FFFFFF` | Detail pane, auth card, modals |
-| `--bg-elevated` | `#222226` | `#F3F3F5` | Inputs, generator panel, segmented tracks |
-| `--bg-hover` | `#26262B` | `#E8E8EC` | Subtle hover background |
-| `--bg-active` | `#2B2B31` | `#E2E2E7` | Selected entry pill / active segment |
-| `--border-subtle` | `rgba(255, 255, 255, 0.065)` | `rgba(0, 0, 0, 0.075)` | Structural 1px hairlines |
-| `--border-strong` | `rgba(255, 255, 255, 0.13)` | `rgba(0, 0, 0, 0.14)` | Input outlines, secondary buttons |
-| `--text-primary` | `#F2F2F4` | `#161618` | Primary headings, values, titles |
-| `--text-secondary` | `#9A9AA2` | `#5E5E66` | Labels, usernames, timestamps |
-| `--text-muted` | `#74747D` | `#84848D` | Placeholders, shortcut hints |
-| `--btn-primary-bg` | `#F2F2F4` | `#161618` | High-contrast monochrome primary CTA |
-| `--btn-primary-text` | `#141416` | `#FFFFFF` | Primary CTA foreground |
-| `--btn-primary-hover` | `#FFFFFF` | `#2A2A2E` | Primary CTA hover |
-| `--accent` | `#9B6DFF` | `#7C3AED` | Flat restrained accent (brand glyph, focus, slider) |
-| `--accent-soft` | `rgba(155, 109, 255, 0.14)` | `rgba(124, 58, 237, 0.10)` | Subtle accent tint |
-| `--focus-ring` | `rgba(155, 109, 255, 0.36)` | `rgba(124, 58, 237, 0.28)` | Keyboard `:focus-visible` ring |
-| `--success` | `#34C77B` | `#168A52` | Strong password / copied check |
-| `--success-soft` | `rgba(52, 199, 123, 0.13)` | `rgba(22, 138, 82, 0.10)` | Subtle success banner/pill |
-| `--warning` | `#E59438` | `#C27616` | Fair/Good password / auto-lock notice |
-| `--warning-soft` | `rgba(229, 148, 56, 0.13)` | `rgba(194, 118, 22, 0.11)` | Subtle auto-lock notice background |
-| `--danger` | `#EF5350` | `#D13B3B` | Weak password / delete / error |
-| `--danger-soft` | `rgba(239, 83, 80, 0.13)` | `rgba(209, 59, 59, 0.10)` | Subtle error/danger tint |
+| Token                 | Dark (`data-theme="dark"`)   | Light (`data-theme="light"`) | Role                                                |
+| --------------------- | ---------------------------- | ---------------------------- | --------------------------------------------------- |
+| `--bg-app`            | `#141416`                    | `#F5F5F6`                    | Root window canvas                                  |
+| `--bg-sidebar`        | `#111113`                    | `#EEEEF0`                    | Top bar & entry list column                         |
+| `--bg-surface`        | `#1A1A1D`                    | `#FFFFFF`                    | Detail pane, auth card, modals                      |
+| `--bg-elevated`       | `#222226`                    | `#F3F3F5`                    | Inputs, generator panel, segmented tracks           |
+| `--bg-hover`          | `#26262B`                    | `#E8E8EC`                    | Subtle hover background                             |
+| `--bg-active`         | `#2B2B31`                    | `#E2E2E7`                    | Selected entry pill / active segment                |
+| `--border-subtle`     | `rgba(255, 255, 255, 0.065)` | `rgba(0, 0, 0, 0.075)`       | Structural 1px hairlines                            |
+| `--border-strong`     | `rgba(255, 255, 255, 0.13)`  | `rgba(0, 0, 0, 0.14)`        | Input outlines, secondary buttons                   |
+| `--text-primary`      | `#F2F2F4`                    | `#161618`                    | Primary headings, values, titles                    |
+| `--text-secondary`    | `#9A9AA2`                    | `#5E5E66`                    | Labels, usernames, timestamps                       |
+| `--text-muted`        | `#74747D`                    | `#84848D`                    | Placeholders, shortcut hints                        |
+| `--btn-primary-bg`    | `#F2F2F4`                    | `#161618`                    | High-contrast monochrome primary CTA                |
+| `--btn-primary-text`  | `#141416`                    | `#FFFFFF`                    | Primary CTA foreground                              |
+| `--btn-primary-hover` | `#FFFFFF`                    | `#2A2A2E`                    | Primary CTA hover                                   |
+| `--accent`            | `#9B6DFF`                    | `#7C3AED`                    | Flat restrained accent (brand glyph, focus, slider) |
+| `--accent-soft`       | `rgba(155, 109, 255, 0.14)`  | `rgba(124, 58, 237, 0.10)`   | Subtle accent tint                                  |
+| `--focus-ring`        | `rgba(155, 109, 255, 0.36)`  | `rgba(124, 58, 237, 0.28)`   | Keyboard `:focus-visible` ring                      |
+| `--success`           | `#34C77B`                    | `#168A52`                    | Strong password / copied check                      |
+| `--success-soft`      | `rgba(52, 199, 123, 0.13)`   | `rgba(22, 138, 82, 0.10)`    | Subtle success banner/pill                          |
+| `--warning`           | `#E59438`                    | `#C27616`                    | Fair/Good password / auto-lock notice               |
+| `--warning-soft`      | `rgba(229, 148, 56, 0.13)`   | `rgba(194, 118, 22, 0.11)`   | Subtle auto-lock notice background                  |
+| `--danger`            | `#EF5350`                    | `#D13B3B`                    | Weak password / delete / error                      |
+| `--danger-soft`       | `rgba(239, 83, 80, 0.13)`    | `rgba(209, 59, 59, 0.10)`    | Subtle error/danger tint                            |
 
 - **Zero-Flicker Theme Boot:** Inline `<script>` inside `<head>` of `index.html` (before `<link rel="stylesheet">`) reads `localStorage.getItem("noxis-theme")`, validates `"dark" | "light"` (default `"dark"`), and sets `document.documentElement.dataset.theme` and `colorScheme` immediately.
 - **Accessible Theme Toggle:** Present on the Auth view (top-right corner), in the Workspace top bar, and as a segmented Dark / Light control inside the Settings modal; all stay synchronized via `theme.ts` listener callbacks.
@@ -209,6 +212,7 @@ Complete CSS custom property palette under `:root[data-theme="dark"]` (default) 
 ## 6. Verification (Completed)
 
 All verification checks passed with zero warnings/errors:
+
 - [x] `npx tsc --noEmit`
 - [x] `npm run build`
 - [x] `cargo check --manifest-path src-tauri/Cargo.toml`

@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  ClipboardClearedPayload,
+  CopyClipboardResult,
   EntryDetail,
   EntrySummary,
   PasswordGenOptions,
@@ -12,6 +14,7 @@ import type {
 } from "../types";
 
 export const VAULT_LOCKED_EVENT = "vault-locked";
+export const CLIPBOARD_CLEARED_EVENT = "clipboard-cleared";
 
 export async function getVaultStatus(): Promise<VaultStatus> {
   return invoke<VaultStatus>("vault_status");
@@ -35,6 +38,25 @@ export async function touchActivity(): Promise<void> {
 
 export async function setAutoLockTimeout(seconds: number): Promise<void> {
   return invoke<void>("set_auto_lock_timeout", { seconds });
+}
+
+export async function setCloseToTray(enabled: boolean): Promise<void> {
+  return invoke<void>("set_close_to_tray", { enabled });
+}
+
+export async function copyToClipboardIpc(
+  text: string,
+  sensitive: boolean,
+): Promise<CopyClipboardResult> {
+  return invoke<CopyClipboardResult>("copy_to_clipboard", { text, sensitive });
+}
+
+export async function clearClipboardIpc(): Promise<boolean> {
+  return invoke<boolean>("clear_clipboard");
+}
+
+export async function setClipboardClearTimeout(seconds: number): Promise<void> {
+  return invoke<void>("set_clipboard_clear_timeout", { seconds });
 }
 
 export async function listEntries(): Promise<EntrySummary[]> {
@@ -70,6 +92,14 @@ export async function onVaultLocked(
   handler: (payload: VaultLockedPayload) => void,
 ): Promise<UnlistenFn> {
   return listen<VaultLockedPayload>(VAULT_LOCKED_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onClipboardCleared(
+  handler: (payload: ClipboardClearedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<ClipboardClearedPayload>(CLIPBOARD_CLEARED_EVENT, (event) => {
     handler(event.payload);
   });
 }
@@ -120,6 +150,12 @@ function friendlyErrorMessage(code: VaultErrorCode, rawMessage: string): string 
       return "Vault data could not be read or written.";
     case "IO_ERROR":
       return "Unable to read or save the vault file.";
+    case "CLIPBOARD_ERROR": {
+      const cleaned = rawMessage.replace(/^clipboard error:\s*/i, "").trim();
+      return cleaned.length > 0
+        ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) + "."
+        : "Clipboard operation failed.";
+    }
     case "INVALID_INPUT": {
       const cleaned = rawMessage.replace(/^invalid input:\s*/i, "").trim();
       return cleaned.length > 0

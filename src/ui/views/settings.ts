@@ -2,6 +2,8 @@ import {
   changeMasterPassword,
   parseVaultError,
   setAutoLockTimeout,
+  setClipboardClearTimeout,
+  setCloseToTray,
 } from "../../api/vault";
 import { getTheme, setTheme, subscribeTheme } from "../../lib/theme";
 import type { ThemeMode } from "../../types";
@@ -17,15 +19,29 @@ const AUTO_LOCK_PRESETS: Array<{ label: string; seconds: number }> = [
   { label: "Never", seconds: 0 },
 ];
 
+const CLIPBOARD_CLEAR_PRESETS: Array<{ label: string; seconds: number }> = [
+  { label: "10s", seconds: 10 },
+  { label: "20s", seconds: 20 },
+  { label: "30s", seconds: 30 },
+  { label: "60s", seconds: 60 },
+  { label: "Off", seconds: 0 },
+];
+
 export interface SettingsModalOptions {
   autoLockSecs: number;
+  clipboardClearSecs: number;
+  closeToTray: boolean;
   onAutoLockChanged: (seconds: number) => void;
+  onClipboardClearChanged: (seconds: number) => void;
+  onCloseToTrayChanged: (enabled: boolean) => void;
   onVaultLocked: () => void;
 }
 
 export function openSettingsModal(options: SettingsModalOptions): void {
   let closed = false;
   let currentAutoLock = options.autoLockSecs;
+  let currentClipboardClear = options.clipboardClearSecs;
+  let currentCloseToTray = options.closeToTray;
   let unsubTheme: (() => void) | null = null;
 
   const modal = openModal({
@@ -144,6 +160,127 @@ export function openSettingsModal(options: SettingsModalOptions): void {
   syncLockButtons();
 
   lockSection.append(lockTitle, lockDesc, lockControl);
+
+  // --- Section 2b: Clipboard Auto-Clear ---
+  const clipSection = document.createElement("section");
+  clipSection.className = "settings-section";
+
+  const clipTitle = document.createElement("h3");
+  clipTitle.className = "settings-heading";
+  clipTitle.textContent = "Clipboard Auto-Clear";
+
+  const clipDesc = document.createElement("p");
+  clipDesc.className = "settings-desc";
+  clipDesc.textContent =
+    "Clear copied passwords and notes from the Wayland clipboard after a delay.";
+
+  const clipControl = document.createElement("div");
+  clipControl.className = "segmented segmented--full";
+  clipControl.setAttribute("role", "group");
+  clipControl.setAttribute("aria-label", "Clipboard auto-clear timeout");
+
+  const clipButtons = new Map<number, HTMLButtonElement>();
+  const syncClipButtons = () => {
+    for (const [secs, btn] of clipButtons.entries()) {
+      const active = secs === currentClipboardClear;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+  };
+
+  for (const preset of CLIPBOARD_CLEAR_PRESETS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "segmented-btn";
+    btn.textContent = preset.label;
+    btn.addEventListener("click", async () => {
+      if (closed || preset.seconds === currentClipboardClear) return;
+      try {
+        await setClipboardClearTimeout(preset.seconds);
+        if (closed) return;
+        currentClipboardClear = preset.seconds;
+        syncClipButtons();
+        options.onClipboardClearChanged(preset.seconds);
+        showToast(
+          preset.seconds === 0
+            ? "Clipboard auto-clear disabled"
+            : `Clipboard clears after ${preset.label}`,
+          "success",
+        );
+      } catch (err) {
+        if (closed) return;
+        showToast(parseVaultError(err).message, "error");
+      }
+    });
+    clipButtons.set(preset.seconds, btn);
+    clipControl.appendChild(btn);
+  }
+  syncClipButtons();
+
+  clipSection.append(clipTitle, clipDesc, clipControl);
+
+  // --- Section 2c: Desktop (Close to System Tray) ---
+  const desktopSection = document.createElement("section");
+  desktopSection.className = "settings-section";
+
+  const desktopTitle = document.createElement("h3");
+  desktopTitle.className = "settings-heading";
+  desktopTitle.textContent = "Desktop";
+
+  const trayRow = document.createElement("div");
+  trayRow.className = "settings-row";
+
+  const trayLabel = document.createElement("span");
+  trayLabel.className = "settings-label";
+  trayLabel.textContent = "Close to system tray";
+
+  const trayControl = document.createElement("div");
+  trayControl.className = "segmented";
+  trayControl.setAttribute("role", "group");
+  trayControl.setAttribute("aria-label", "Close to system tray");
+
+  const trayOnBtn = document.createElement("button");
+  trayOnBtn.type = "button";
+  trayOnBtn.className = "segmented-btn";
+  trayOnBtn.textContent = "On";
+
+  const trayOffBtn = document.createElement("button");
+  trayOffBtn.type = "button";
+  trayOffBtn.className = "segmented-btn";
+  trayOffBtn.textContent = "Off";
+
+  const syncTrayButtons = () => {
+    trayOnBtn.classList.toggle("is-active", currentCloseToTray);
+    trayOnBtn.setAttribute("aria-pressed", String(currentCloseToTray));
+    trayOffBtn.classList.toggle("is-active", !currentCloseToTray);
+    trayOffBtn.setAttribute("aria-pressed", String(!currentCloseToTray));
+  };
+
+  const applyCloseToTray = async (enabled: boolean) => {
+    if (closed || enabled === currentCloseToTray) return;
+    try {
+      await setCloseToTray(enabled);
+      if (closed) return;
+      currentCloseToTray = enabled;
+      syncTrayButtons();
+      options.onCloseToTrayChanged(enabled);
+      showToast(
+        enabled ? "Close to system tray enabled" : "Close to system tray disabled",
+        "success",
+      );
+    } catch (err) {
+      if (closed) return;
+      showToast(parseVaultError(err).message, "error");
+    }
+  };
+
+  trayOnBtn.addEventListener("click", () => void applyCloseToTray(true));
+  trayOffBtn.addEventListener("click", () => void applyCloseToTray(false));
+  syncTrayButtons();
+
+  trayControl.append(trayOnBtn, trayOffBtn);
+  trayRow.append(trayLabel, trayControl);
+  desktopSection.append(desktopTitle, trayRow);
 
   // --- Section 3: Change Master Password ---
   const pwSection = document.createElement("section");
@@ -289,5 +426,5 @@ export function openSettingsModal(options: SettingsModalOptions): void {
 
   pwSection.append(pwTitle, pwForm);
 
-  modal.body.append(appearanceSection, lockSection, pwSection);
+  modal.body.append(appearanceSection, lockSection, clipSection, desktopSection, pwSection);
 }

@@ -1,41 +1,65 @@
 use tauri::{AppHandle, Emitter, State};
 use zeroize::Zeroizing;
 
+use crate::clipboard::{ClipboardState, CopyClipboardResult};
 use crate::error::VaultError;
 use crate::generator::{self, PasswordGenOptions};
 use crate::state::{
     AppState, EntryDetail, EntrySummary, UpsertEntryInput, VAULT_LOCKED_EVENT, VaultLockedPayload,
     VaultStatus,
 };
+use crate::tray;
 
 #[tauri::command]
-pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
-    state.status()
+pub fn vault_status(
+    state: State<'_, AppState>,
+    clipboard: State<'_, ClipboardState>,
+) -> VaultStatus {
+    let mut status = state.status();
+    status.clipboard_clear_secs = clipboard.clear_after_secs();
+    status
 }
 
 #[tauri::command]
 pub async fn init_vault(
     master_password: String,
+    app: AppHandle,
     state: State<'_, AppState>,
+    clipboard: State<'_, ClipboardState>,
 ) -> Result<VaultStatus, VaultError> {
     let master_password = Zeroizing::new(master_password);
-    state.init_vault(master_password).await
+    let mut status = state.init_vault(master_password).await?;
+    status.clipboard_clear_secs = clipboard.clear_after_secs();
+    tray::sync_tray_state(&app, true);
+    Ok(status)
 }
 
 #[tauri::command]
 pub async fn unlock_vault(
     master_password: String,
+    app: AppHandle,
     state: State<'_, AppState>,
+    clipboard: State<'_, ClipboardState>,
 ) -> Result<VaultStatus, VaultError> {
     let master_password = Zeroizing::new(master_password);
-    state.unlock_vault(master_password).await
+    let mut status = state.unlock_vault(master_password).await?;
+    status.clipboard_clear_secs = clipboard.clear_after_secs();
+    tray::sync_tray_state(&app, true);
+    Ok(status)
 }
 
 #[tauri::command]
-pub fn lock_vault(app: AppHandle, state: State<'_, AppState>) {
-    if state.lock() {
+pub fn lock_vault(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    clipboard: State<'_, ClipboardState>,
+) {
+    let was_unlocked = state.lock();
+    tray::sync_tray_state(&app, false);
+    if was_unlocked {
         let _ = app.emit(VAULT_LOCKED_EVENT, VaultLockedPayload { reason: "manual" });
     }
+    clipboard.smart_clear_async("vault_locked", app);
 }
 
 #[tauri::command]
@@ -46,6 +70,11 @@ pub fn touch_activity(state: State<'_, AppState>) {
 #[tauri::command]
 pub fn set_auto_lock_timeout(seconds: u64, state: State<'_, AppState>) {
     state.set_auto_lock_timeout(seconds);
+}
+
+#[tauri::command]
+pub fn set_close_to_tray(enabled: bool, state: State<'_, AppState>) {
+    state.set_close_to_tray(enabled);
 }
 
 #[tauri::command]
@@ -92,4 +121,36 @@ pub fn generate_password(options: Option<PasswordGenOptions>) -> Result<String, 
     let opts = options.unwrap_or_default();
     let mut generated = generator::generate_password(&opts)?;
     Ok(std::mem::take(&mut *generated))
+}
+
+#[tauri::command]
+pub async fn copy_to_clipboard(
+    text: String,
+    sensitive: bool,
+    app: AppHandle,
+    clipboard: State<'_, ClipboardState>,
+) -> Result<CopyClipboardResult, VaultError> {
+    let text = Zeroizing::new(text);
+    let clipboard_state = clipboard.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || clipboard_state.copy_sync(text, sensitive, Some(app)))
+        .await
+        .map_err(|_| VaultError::ClipboardError("clipboard task failed".to_string()))?
+}
+
+#[tauri::command]
+pub async fn clear_clipboard(
+    app: AppHandle,
+    clipboard: State<'_, ClipboardState>,
+) -> Result<bool, VaultError> {
+    let clipboard_state = clipboard.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        clipboard_state.smart_clear_sync(None, "manual", Some(&app))
+    })
+    .await
+    .map_err(|_| VaultError::ClipboardError("clipboard clear task failed".to_string()))?
+}
+
+#[tauri::command]
+pub fn set_clipboard_clear_timeout(seconds: u64, clipboard: State<'_, ClipboardState>) {
+    clipboard.set_clear_after_secs(seconds);
 }

@@ -1,4 +1,9 @@
-import { getVaultStatus, onVaultLocked, touchActivity } from "./api/vault";
+import {
+  getVaultStatus,
+  onClipboardCleared,
+  onVaultLocked,
+  touchActivity,
+} from "./api/vault";
 import { initTheme } from "./lib/theme";
 import type { VaultStatus } from "./types";
 import { closeAllModals } from "./ui/modal";
@@ -28,6 +33,12 @@ class NoxisApp {
 
     await onVaultLocked((payload) => {
       this.transitionToLocked(payload.reason);
+    });
+
+    await onClipboardCleared((payload) => {
+      if (payload.reason === "timeout") {
+        showToast("Clipboard cleared", "info");
+      }
     });
 
     try {

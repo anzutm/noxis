@@ -29,6 +29,8 @@ pub struct VaultStatus {
     pub unlocked: bool,
     pub entry_count: usize,
     pub auto_lock_secs: u64,
+    pub clipboard_clear_secs: u64,
+    pub close_to_tray: bool,
 }
 
 /// Summary DTO for listing vault entries. Explicitly omits `password` and `notes`.
@@ -182,6 +184,7 @@ struct SessionInner {
     session_gen: u64,
     last_activity: Option<Instant>,
     auto_lock_secs: u64,
+    close_to_tray: bool,
 }
 
 impl SessionInner {
@@ -195,6 +198,8 @@ impl SessionInner {
             unlocked,
             entry_count,
             auto_lock_secs: self.auto_lock_secs,
+            clipboard_clear_secs: crate::clipboard::DEFAULT_CLIPBOARD_CLEAR_SECS,
+            close_to_tray: self.close_to_tray,
         }
     }
 }
@@ -216,6 +221,7 @@ impl AppState {
                 session_gen: 0,
                 last_activity: None,
                 auto_lock_secs: DEFAULT_AUTO_LOCK_SECS,
+                close_to_tray: true,
             }),
         }
     }
@@ -359,6 +365,16 @@ impl AppState {
         if inner.session.is_some() {
             inner.last_activity = Some(Instant::now());
         }
+    }
+
+    /// Return whether closing the main window hides it to the system tray.
+    pub fn close_to_tray(&self) -> bool {
+        self.lock_inner().close_to_tray
+    }
+
+    /// Update whether closing the main window hides it to the system tray.
+    pub fn set_close_to_tray(&self, enabled: bool) {
+        self.lock_inner().close_to_tray = enabled;
     }
 
     /// Return summaries of all vault entries (omitting passwords and notes).
@@ -583,7 +599,7 @@ impl AppState {
 }
 
 /// Pure-Rust constant-time byte slice equality check without timing short-circuits.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     let mut diff = a.len() ^ b.len();
     let max_len = a.len().max(b.len());
     for i in 0..max_len {
@@ -604,12 +620,16 @@ pub fn spawn_auto_lock_watcher(app_handle: AppHandle) {
                 .state::<AppState>()
                 .lock_if_expired(Instant::now());
             if expired {
+                crate::tray::sync_tray_state(&app_handle, false);
                 let _ = app_handle.emit(
                     VAULT_LOCKED_EVENT,
                     VaultLockedPayload {
                         reason: "auto_lock",
                     },
                 );
+                let _ = app_handle
+                    .state::<crate::clipboard::ClipboardState>()
+                    .smart_clear_sync(None, "vault_locked", Some(&app_handle));
             }
         });
 }
@@ -661,6 +681,8 @@ mod tests {
                 unlocked: false,
                 entry_count: 0,
                 auto_lock_secs: DEFAULT_AUTO_LOCK_SECS,
+                clipboard_clear_secs: crate::clipboard::DEFAULT_CLIPBOARD_CLEAR_SECS,
+                close_to_tray: true,
             }
         );
 

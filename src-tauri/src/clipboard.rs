@@ -148,7 +148,14 @@ pub struct ClipboardState {
 impl ClipboardState {
     /// Create a production [`ClipboardState`] backed by Wayland `wl-copy`/`wl-paste`.
     pub fn new() -> Self {
-        Self::with_backend(Arc::new(WaylandClipboardBackend))
+        Self::with_clear_secs(DEFAULT_CLIPBOARD_CLEAR_SECS)
+    }
+
+    /// Create a production [`ClipboardState`] with an explicit initial auto-clear delay.
+    pub fn with_clear_secs(clear_after_secs: u64) -> Self {
+        let state = Self::with_backend(Arc::new(WaylandClipboardBackend));
+        state.set_clear_after_secs(clear_after_secs);
+        state
     }
 
     pub(crate) fn with_backend(backend: Arc<dyn ClipboardBackend>) -> Self {

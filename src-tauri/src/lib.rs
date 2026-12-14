@@ -1,5 +1,6 @@
 pub mod clipboard;
 pub mod commands;
+pub mod config;
 pub mod crypto;
 pub mod error;
 pub mod generator;
@@ -10,15 +11,21 @@ pub mod vault;
 use tauri::{Manager, WindowEvent};
 
 use crate::clipboard::ClipboardState;
+use crate::config::ConfigStore;
 use crate::state::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app_state = AppState::with_default_path().expect("failed to resolve default vault path");
-    let clipboard_state = ClipboardState::new();
+    let config_store = ConfigStore::load_default();
+    let cfg = config_store.snapshot();
+
+    let app_state = AppState::with_default_path_and_config(cfg.auto_lock_secs, cfg.close_to_tray)
+        .expect("failed to resolve default vault path");
+    let clipboard_state = ClipboardState::with_clear_secs(cfg.clipboard_clear_secs);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .manage(config_store)
         .manage(app_state)
         .manage(clipboard_state)
         .setup(|app| {

@@ -28,6 +28,7 @@ export interface VaultStatus {
   clipboard_clear_secs: number;
   close_to_tray: boolean;
   groups: string[];
+  vault_path: string;
 }
 
 export interface EntrySummary {

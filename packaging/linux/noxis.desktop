@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Noxis
+Comment=Local-first encrypted password manager
+Exec=noxis
+Icon=noxis
+Type=Application
+Categories=Utility;Security;
+StartupWMClass=noxis
+Terminal=false

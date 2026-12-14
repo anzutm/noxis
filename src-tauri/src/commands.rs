@@ -2,6 +2,7 @@ use tauri::{AppHandle, Emitter, State};
 use zeroize::Zeroizing;
 
 use crate::clipboard::{ClipboardState, CopyClipboardResult};
+use crate::config::ConfigStore;
 use crate::error::VaultError;
 use crate::generator::{self, PasswordGenOptions};
 use crate::state::{
@@ -68,13 +69,25 @@ pub fn touch_activity(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub fn set_auto_lock_timeout(seconds: u64, state: State<'_, AppState>) {
+pub fn set_auto_lock_timeout(
+    seconds: u64,
+    state: State<'_, AppState>,
+    config: State<'_, ConfigStore>,
+) -> Result<(), VaultError> {
+    config.update_and_save(|cfg| cfg.auto_lock_secs = seconds)?;
     state.set_auto_lock_timeout(seconds);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn set_close_to_tray(enabled: bool, state: State<'_, AppState>) {
+pub fn set_close_to_tray(
+    enabled: bool,
+    state: State<'_, AppState>,
+    config: State<'_, ConfigStore>,
+) -> Result<(), VaultError> {
+    config.update_and_save(|cfg| cfg.close_to_tray = enabled)?;
     state.set_close_to_tray(enabled);
+    Ok(())
 }
 
 #[tauri::command]
@@ -151,8 +164,14 @@ pub async fn clear_clipboard(
 }
 
 #[tauri::command]
-pub fn set_clipboard_clear_timeout(seconds: u64, clipboard: State<'_, ClipboardState>) {
+pub fn set_clipboard_clear_timeout(
+    seconds: u64,
+    clipboard: State<'_, ClipboardState>,
+    config: State<'_, ConfigStore>,
+) -> Result<(), VaultError> {
+    config.update_and_save(|cfg| cfg.clipboard_clear_secs = seconds)?;
     clipboard.set_clear_after_secs(seconds);
+    Ok(())
 }
 
 #[tauri::command]

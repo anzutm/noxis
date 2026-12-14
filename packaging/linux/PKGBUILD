@@ -1,0 +1,28 @@
+# Maintainer: Fajar Adillah Darwis
+pkgname=noxis
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Local-first encrypted password manager for Linux"
+arch=('x86_64')
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'wl-clipboard')
+makedepends=('rust' 'cargo' 'nodejs' 'npm')
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir/../.."
+  npm ci
+  npm run build
+  cargo build --release --locked --manifest-path src-tauri/Cargo.toml
+}
+
+package() {
+  cd "$startdir/../.."
+  install -Dm755 src-tauri/target/release/noxis "$pkgdir/usr/bin/noxis"
+  install -Dm644 packaging/linux/noxis.desktop "$pkgdir/usr/share/applications/noxis.desktop"
+  install -Dm644 packaging/linux/noxis.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/noxis.svg"
+  install -Dm644 src-tauri/icons/32x32.png "$pkgdir/usr/share/icons/hicolor/32x32/apps/noxis.png"
+  install -Dm644 src-tauri/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/noxis.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -104,6 +104,7 @@ export function mountWorkspaceView(
   let autoLockSecs = options.initialStatus.auto_lock_secs;
   let clipboardClearSecs = options.initialStatus.clipboard_clear_secs;
   let closeToTray = options.initialStatus.close_to_tray;
+  const vaultPath = options.initialStatus.vault_path;
 
   let groups: string[] = [...options.initialStatus.groups];
   const collapsedGroups = new Set<string>();
@@ -1841,6 +1842,7 @@ export function mountWorkspaceView(
       autoLockSecs,
       clipboardClearSecs,
       closeToTray,
+      vaultPath,
       onAutoLockChanged: (secs) => {
         autoLockSecs = secs;
       },

@@ -33,6 +33,7 @@ pub struct VaultStatus {
     pub clipboard_clear_secs: u64,
     pub close_to_tray: bool,
     pub groups: Vec<String>,
+    pub vault_path: String,
 }
 
 /// Summary DTO for listing vault entries. Explicitly omits `password` and `notes`.
@@ -213,6 +214,7 @@ impl SessionInner {
             clipboard_clear_secs: crate::clipboard::DEFAULT_CLIPBOARD_CLEAR_SECS,
             close_to_tray: self.close_to_tray,
             groups,
+            vault_path: self.vault_path.to_string_lossy().into_owned(),
         }
     }
 }
@@ -226,6 +228,11 @@ pub struct AppState {
 impl AppState {
     /// Create a new [`AppState`] backed by `vault_path` with the default auto-lock timeout.
     pub fn new(vault_path: PathBuf) -> Self {
+        Self::with_config(vault_path, DEFAULT_AUTO_LOCK_SECS, true)
+    }
+
+    /// Create a new [`AppState`] backed by `vault_path` with explicit initial preferences.
+    pub fn with_config(vault_path: PathBuf, auto_lock_secs: u64, close_to_tray: bool) -> Self {
         Self {
             io_lock: tauri::async_runtime::Mutex::new(()),
             inner: Mutex::new(SessionInner {
@@ -233,8 +240,8 @@ impl AppState {
                 session: None,
                 session_gen: 0,
                 last_activity: None,
-                auto_lock_secs: DEFAULT_AUTO_LOCK_SECS,
-                close_to_tray: true,
+                auto_lock_secs,
+                close_to_tray,
             }),
         }
     }
@@ -243,6 +250,15 @@ impl AppState {
     pub fn with_default_path() -> Result<Self, VaultError> {
         let vault_path = vault::default_vault_path()?;
         Ok(Self::new(vault_path))
+    }
+
+    /// Create a new [`AppState`] using the platform default vault path and explicit preferences.
+    pub fn with_default_path_and_config(
+        auto_lock_secs: u64,
+        close_to_tray: bool,
+    ) -> Result<Self, VaultError> {
+        let vault_path = vault::default_vault_path()?;
+        Ok(Self::with_config(vault_path, auto_lock_secs, close_to_tray))
     }
 
     fn lock_inner(&self) -> MutexGuard<'_, SessionInner> {
@@ -1009,6 +1025,7 @@ mod tests {
                 clipboard_clear_secs: crate::clipboard::DEFAULT_CLIPBOARD_CLEAR_SECS,
                 close_to_tray: true,
                 groups: vec![],
+                vault_path: dir.vault_path().to_string_lossy().into_owned(),
             }
         );
 

@@ -5,9 +5,11 @@ import {
   setClipboardClearTimeout,
   setCloseToTray,
 } from "../../api/vault";
+import { copyToClipboard } from "../../lib/clipboard";
 import { getTheme, setTheme, subscribeTheme } from "../../lib/theme";
 import type { ThemeMode } from "../../types";
 import { createPasswordInput, createStrengthMeter } from "../fields";
+import { createIcon } from "../icons";
 import { openModal } from "../modal";
 import { showToast } from "../toast";
 
@@ -31,6 +33,7 @@ export interface SettingsModalOptions {
   autoLockSecs: number;
   clipboardClearSecs: number;
   closeToTray: boolean;
+  vaultPath: string;
   onAutoLockChanged: (seconds: number) => void;
   onClipboardClearChanged: (seconds: number) => void;
   onCloseToTrayChanged: (enabled: boolean) => void;
@@ -146,6 +149,7 @@ export function openSettingsModal(options: SettingsModalOptions): void {
         );
       } catch (err) {
         if (closed) return;
+        syncLockButtons();
         const parsed = parseVaultError(err);
         if (parsed.code === "VAULT_LOCKED") {
           options.onVaultLocked();
@@ -209,6 +213,7 @@ export function openSettingsModal(options: SettingsModalOptions): void {
         );
       } catch (err) {
         if (closed) return;
+        syncClipButtons();
         showToast(parseVaultError(err).message, "error");
       }
     });
@@ -270,6 +275,7 @@ export function openSettingsModal(options: SettingsModalOptions): void {
       );
     } catch (err) {
       if (closed) return;
+      syncTrayButtons();
       showToast(parseVaultError(err).message, "error");
     }
   };
@@ -281,6 +287,78 @@ export function openSettingsModal(options: SettingsModalOptions): void {
   trayControl.append(trayOnBtn, trayOffBtn);
   trayRow.append(trayLabel, trayControl);
   desktopSection.append(desktopTitle, trayRow);
+
+  // --- Section 2d: Vault (Read-Only Info) ---
+  const vaultSection = document.createElement("section");
+  vaultSection.className = "settings-section";
+
+  const vaultTitle = document.createElement("h3");
+  vaultTitle.className = "settings-heading";
+  vaultTitle.textContent = "Vault";
+
+  const vaultCard = document.createElement("div");
+  vaultCard.className = "settings-info-card";
+
+  const formatRow = document.createElement("div");
+  formatRow.className = "settings-info-row";
+
+  const formatLabel = document.createElement("span");
+  formatLabel.className = "settings-info-label";
+  formatLabel.textContent = "Format";
+
+  const formatValue = document.createElement("span");
+  formatValue.className = "settings-info-value settings-info-value--mono";
+  formatValue.textContent = "NOXS v1 · Argon2id + AES-256-GCM";
+
+  formatRow.append(formatLabel, formatValue);
+
+  const locationRow = document.createElement("div");
+  locationRow.className = "settings-info-row settings-info-row--location";
+
+  const locationBody = document.createElement("div");
+  locationBody.className = "settings-info-body";
+
+  const locationLabel = document.createElement("span");
+  locationLabel.className = "settings-info-label";
+  locationLabel.textContent = "Location";
+
+  const locationValue = document.createElement("span");
+  locationValue.className = "settings-info-path";
+  locationValue.textContent = options.vaultPath || "Unavailable";
+  locationValue.title = options.vaultPath;
+
+  locationBody.append(locationLabel, locationValue);
+
+  const copyPathBtn = document.createElement("button");
+  copyPathBtn.type = "button";
+  copyPathBtn.className = "icon-btn";
+  copyPathBtn.setAttribute("aria-label", "Copy vault path");
+  copyPathBtn.title = "Copy vault path";
+  copyPathBtn.disabled = options.vaultPath.length === 0;
+  copyPathBtn.appendChild(createIcon("copy", 15));
+
+  copyPathBtn.addEventListener("click", async () => {
+    if (closed || options.vaultPath.length === 0) return;
+    const res = await copyToClipboard(options.vaultPath, false);
+    if (closed) return;
+    if (!res.ok) {
+      showToast(res.error ?? "Unable to copy vault path to clipboard", "error");
+      return;
+    }
+    showToast("Vault location copied", "success");
+    copyPathBtn.replaceChildren(createIcon("check", 15));
+    copyPathBtn.classList.add("is-copied");
+    window.setTimeout(() => {
+      if (!closed && copyPathBtn.isConnected) {
+        copyPathBtn.replaceChildren(createIcon("copy", 15));
+        copyPathBtn.classList.remove("is-copied");
+      }
+    }, 1400);
+  });
+
+  locationRow.append(locationBody, copyPathBtn);
+  vaultCard.append(formatRow, locationRow);
+  vaultSection.append(vaultTitle, vaultCard);
 
   // --- Section 3: Change Master Password ---
   const pwSection = document.createElement("section");
@@ -426,5 +504,12 @@ export function openSettingsModal(options: SettingsModalOptions): void {
 
   pwSection.append(pwTitle, pwForm);
 
-  modal.body.append(appearanceSection, lockSection, clipSection, desktopSection, pwSection);
+  modal.body.append(
+    appearanceSection,
+    lockSection,
+    clipSection,
+    desktopSection,
+    vaultSection,
+    pwSection,
+  );
 }
